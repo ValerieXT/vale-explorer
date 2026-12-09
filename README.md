@@ -7,7 +7,10 @@ Pengelola file Android (Kotlin + Jetpack Compose). minSdk 26, targetSdk 34.
 - Tab: tiap tab punya lokasi, riwayat, pilihan dan posisi gulir sendiri. Tekan lama lokasi di Beranda untuk membukanya di tab baru.
 - Multi jendela: split screen / freeform, dan menu "Buka di jendela baru" membuka task terpisah di samping jendela ini.
 - Akses semua file (`MANAGE_EXTERNAL_STORAGE`) untuk membaca seluruh penyimpanan.
-- Mode root: daftar, salin, pindah, hapus, ganti nama, buat, ubah teks lewat `su`. Membuka `Android/data`, `Android/obb`, `/data`, `/system`.
+- Mode ADB (Shizuku): membuka `Android/data` dan `Android/obb` tanpa root, seperti iADB. Pasang Shizuku, mulai lewat Wireless debugging, lalu aktifkan Mode ADB di Beranda.
+- Mode root: semua operasi lewat `su`, termasuk `/`, `/data`, `/system`.
+- Tombol (+) melayang dengan menu melingkar: folder/file baru, tempel, salin, pindah, urutkan, pilih semua, Sampah, hapus permanen.
+- Sampah dengan pulihkan ke lokasi asal. Tema Otomatis, Terang, Gelap.
 - Salin, pindah, hapus, ganti nama, folder/file baru, kompres dan ekstrak ZIP, bagikan, buka dengan, salin path, properti (termasuk ukuran folder).
 - Cari berkas di dalam folder (rekursif), urutkan nama/ukuran/tanggal/jenis, tampilkan file tersembunyi.
 - Thumbnail foto dan video, penampil dan editor teks (maks 512 KB), ringkasan isi penyimpanan per jenis.

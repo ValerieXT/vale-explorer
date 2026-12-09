@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.ui.unit.sp
@@ -58,8 +57,7 @@ val LocalPal = staticCompositionLocalOf { LightPal }
 val pal: Pal @Composable get() = LocalPal.current
 
 @Composable
-fun ValeTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun ValeTheme(dark: Boolean, content: @Composable () -> Unit) {
     val p = if (dark) DarkPal else LightPal
     val base = if (dark) darkColorScheme() else lightColorScheme()
     val scheme = base.copy(

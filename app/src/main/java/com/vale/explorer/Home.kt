@@ -73,22 +73,26 @@ fun Home(s: AppState, t: Tab) {
             }
         }
 
-        item(key = "loc-h") { SectionLabel("Lokasi") }
-        item(key = "loc") {
-            Group {
-                s.vols.drop(1).forEach { v ->
-                    NavRow(Icons.Rounded.SdCard, v.name, "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}",
-                        onLong = { s.newTab(v.path) }) { s.go(t, v.path) }
-                }
-                val locked = Build.VERSION.SDK_INT >= 30 && !s.rootMode
-                NavRow(Icons.Rounded.Android, "Android/data", if (locked) "Terkunci sejak Android 11, buka dengan mode root" else "Data aplikasi",
-                    onLong = { s.newTab("$home/Android/data") }) { s.go(t, "$home/Android/data") }
-                NavRow(Icons.Rounded.Gamepad, "Android/obb", if (locked) "Terkunci sejak Android 11, buka dengan mode root" else "Data game",
-                    onLong = { s.newTab("$home/Android/obb") }) { s.go(t, "$home/Android/obb") }
-                NavRow(Icons.Rounded.Memory, "Root sistem", "/", mono = true, last = !s.rootMode, onLong = { s.newTab("/") }) { s.go(t, "/") }
-                if (s.rootMode) {
-                    NavRow(Icons.Rounded.Storage, "Data internal", "/data", mono = true, onLong = { s.newTab("/data") }) { s.go(t, "/data") }
-                    NavRow(Icons.Rounded.Settings, "Sistem", "/system", mono = true, last = true, onLong = { s.newTab("/system") }) { s.go(t, "/system") }
+        // Lokasi lanjutan hanya muncul saat Mode ADB atau Mode root aktif.
+        val locs = buildList {
+            s.vols.drop(1).forEach { v -> add(Loc(Icons.Rounded.SdCard, v.name, "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}", v.path)) }
+            if (s.priv != Priv.NONE) {
+                add(Loc(Icons.Rounded.Android, "Android/data", "Data aplikasi", "$home/Android/data"))
+                add(Loc(Icons.Rounded.Gamepad, "Android/obb", "Data game", "$home/Android/obb"))
+            }
+            if (s.rootMode) {
+                add(Loc(Icons.Rounded.Memory, "Root sistem", "/", "/", mono = true))
+                add(Loc(Icons.Rounded.Storage, "Data internal", "/data", "/data", mono = true))
+                add(Loc(Icons.Rounded.Settings, "Sistem", "/system", "/system", mono = true))
+            }
+        }
+        if (locs.isNotEmpty()) {
+            item(key = "loc-h") { SectionLabel("Lokasi") }
+            item(key = "loc") {
+                Group {
+                    locs.forEachIndexed { i, l ->
+                        NavRow(l.icon, l.title, l.sub, mono = l.mono, last = i == locs.lastIndex, onLong = { s.newTab(l.path) }) { s.go(t, l.path) }
+                    }
                 }
             }
         }
@@ -103,17 +107,29 @@ fun Home(s: AppState, t: Tab) {
                     Triple(Icons.Rounded.Description, "Dokumen", Environment.DIRECTORY_DOCUMENTS),
                     Triple(Icons.Rounded.MusicNote, "Musik", Environment.DIRECTORY_MUSIC),
                     Triple(Icons.Rounded.Movie, "Film", Environment.DIRECTORY_MOVIES),
-                ).forEachIndexed { i, (icon, label, dir) ->
+                ).forEach { (icon, label, dir) ->
                     val path = "$home/$dir"
-                    NavRow(icon, label, last = i == 5, onLong = { s.newTab(path) }) { s.go(t, path) }
+                    NavRow(icon, label, onLong = { s.newTab(path) }) { s.go(t, path) }
                 }
+                NavRow(Icons.Rounded.DeleteOutline, "Sampah", last = true, onLong = { s.newTab(Fs.trash) }) { s.go(t, Fs.trash) }
             }
         }
 
         item(key = "set-h") { SectionLabel("Pengaturan") }
         item(key = "set") {
             Group {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tema", fontSize = 15.sp, color = p.ink, modifier = Modifier.weight(1f))
+                    Segmented(Theme.entries.map { it.label }, s.theme.ordinal, Modifier.width(228.dp)) { s.chooseTheme(Theme.entries[it]) }
+                }
+                Hairline()
                 SwitchRow("Tampilkan file tersembunyi", "File dan folder yang namanya diawali titik", s.showHidden) { s.toggleHidden() }
+                SwitchRow(
+                    "Mode ADB (Shizuku)",
+                    if (s.adbMode) "Aktif. Android/data dan Android/obb terbuka tanpa root"
+                    else "Buka Android/data tanpa root, seperti iADB. Butuh aplikasi Shizuku",
+                    s.adbMode,
+                ) { s.setAdb(it) }
                 SwitchRow(
                     "Mode root",
                     when {
@@ -274,5 +290,30 @@ fun IosSwitch(on: Boolean, enabled: Boolean = true) {
         Box(
             Modifier.offset(x = x, y = 2.dp).size(27.dp).shadow(2.dp, CircleShape).clip(CircleShape).background(Color.White),
         )
+    }
+}
+
+private data class Loc(val icon: ImageVector, val title: String, val sub: String, val path: String, val mono: Boolean = false)
+
+/** Kontrol segmen ala iOS: penanda putih meluncur dengan pegas ke pilihan baru. */
+@Composable
+fun Segmented(options: List<String>, selected: Int, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
+    val p = pal
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier.height(34.dp).clip(RoundedCornerShape(9.dp)).background(p.ink.copy(alpha = 0.07f)).padding(2.dp),
+    ) {
+        val w = maxWidth / options.size
+        val x by animateDpAsState(w * selected, spring(dampingRatio = 1f, stiffness = 500f), label = "seg")
+        Box(
+            Modifier.offset(x = x).width(w).fillMaxHeight().shadow(1.dp, RoundedCornerShape(7.dp))
+                .clip(RoundedCornerShape(7.dp)).background(if (p == DarkPal) Color(0xFF48484E) else Color.White),
+        )
+        Row(Modifier.fillMaxSize()) {
+            options.forEachIndexed { i, label ->
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(7.dp)).press { onSelect(i) }, contentAlignment = Alignment.Center) {
+                    Text(label, fontSize = 13.sp, color = p.ink, fontWeight = if (i == selected) FontWeight.Medium else FontWeight.Normal)
+                }
+            }
+        }
     }
 }

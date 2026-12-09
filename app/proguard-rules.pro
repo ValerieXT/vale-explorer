@@ -1,1 +1,3 @@
-# Compose dan AndroidX membawa aturan R8 sendiri; tidak ada refleksi di kode aplikasi.
+# Shizuku.newProcess dipanggil lewat refleksi (Root.kt).
+-keep class rikka.shizuku.Shizuku { *; }
+-keep class rikka.shizuku.ShizukuRemoteProcess { *; }

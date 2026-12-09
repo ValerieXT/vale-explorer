@@ -198,6 +198,7 @@ private fun TabPage(s: AppState, t: Tab) {
                 },
                 label = "nav",
             ) { path -> if (path == null) Home(s, t) else Folder(s, t, path) }
+            if (t.path != null && t.query == null) FabMenu(s, t)
         }
         BottomBars(s, t)
     }
@@ -224,7 +225,8 @@ private fun Header(s: AppState, t: Tab) {
                 fontSize = 22.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.3).sp, color = p.ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
             )
-            if (t.path != null && t.listings[t.path!!]?.viaRoot == true) RootMark(Modifier.padding(start = 8.dp))
+            val via = t.path?.let { t.listings[it]?.via } ?: Priv.NONE
+            if (via != Priv.NONE) RootMark(via, Modifier.padding(start = 8.dp))
         }
         IconBtn(Icons.Rounded.Search, "Cari") { s.openSearch(t) }
         SortMenu(s)
@@ -232,29 +234,29 @@ private fun Header(s: AppState, t: Tab) {
     }
 }
 
-/** Penanda kecil: folder ini dibaca lewat root. */
+/** Penanda kecil: folder ini dibaca lewat root atau ADB. */
 @Composable
-fun RootMark(modifier: Modifier = Modifier) {
+fun RootMark(via: Priv, modifier: Modifier = Modifier) {
     val p = pal
     Text(
-        "# root", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = p.warn,
+        if (via == Priv.ROOT) "# root" else "# adb", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = p.warn,
         modifier = modifier.clip(RoundedCornerShape(6.dp)).background(p.warn.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
 @Composable
 private fun SortMenu(s: AppState) {
-    var open by remember { mutableStateOf(false) }
+    // Status buka di AppState supaya menu (+) juga bisa membukanya.
     Box {
-        IconBtn(Icons.Rounded.SwapVert, "Urutkan") { open = true }
-        Menu(open, { open = false }) {
+        IconBtn(Icons.Rounded.SwapVert, "Urutkan") { s.sortOpen = true }
+        Menu(s.sortOpen, { s.sortOpen = false }) {
             SortBy.entries.forEach { by ->
                 MenuItem(by.label, if (s.sortBy == by) (if (s.sortAsc) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward) else null) {
-                    s.setSort(by); open = false
+                    s.setSort(by); s.sortOpen = false
                 }
             }
             HorizontalDivider(color = pal.line)
-            MenuItem("Tampilkan tersembunyi", if (s.showHidden) Icons.Rounded.Check else null) { s.toggleHidden(); open = false }
+            MenuItem("Tampilkan tersembunyi", if (s.showHidden) Icons.Rounded.Check else null) { s.toggleHidden(); s.sortOpen = false }
         }
     }
 }
@@ -269,6 +271,7 @@ private fun MoreMenu(s: AppState, t: Tab) {
                 MenuItem("Folder baru", Icons.Rounded.CreateNewFolder) { open = false; s.askNew(t, true) }
                 MenuItem("File baru", Icons.Rounded.NoteAdd) { open = false; s.askNew(t, false) }
                 MenuItem("Muat ulang", Icons.Rounded.Refresh) { open = false; s.load(t, t.path!!) }
+                if (s.inTrash(t)) MenuItem("Kosongkan Sampah", Icons.Rounded.DeleteForever) { open = false; s.askEmptyTrash() }
                 HorizontalDivider(color = pal.line)
             }
             MenuItem("Buka di tab baru", Icons.Rounded.Tab) { open = false; s.newTab(t.path) }
@@ -343,7 +346,7 @@ private fun Crumbs(s: AppState, t: Tab, path: String) {
         val rootPath = v?.path ?: "/"
         var acc = rootPath
         listOf((v?.short ?: "/") to rootPath) +
-            path.removePrefix(rootPath).split('/').filter { it.isNotEmpty() }.map { acc = Fs.join(acc, it); it to acc }
+            path.removePrefix(rootPath).split('/').filter { it.isNotEmpty() }.map { acc = Fs.join(acc, it); Fs.label(acc) to acc }
     }
     val ls = rememberLazyListState()
     LaunchedEffect(parts.size) { ls.scrollToItem(parts.lastIndex) }
@@ -442,9 +445,13 @@ private fun ErrorState(s: AppState, msg: String) {
         Icon(Icons.Rounded.Lock, null, tint = p.ink3, modifier = Modifier.size(28.dp))
         Spacer(Modifier.height(12.dp))
         Text(msg, color = p.ink2, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        if (!s.rootMode && s.rootPresent) {
+        if (s.priv == Priv.NONE) {
             Spacer(Modifier.height(16.dp))
-            Btn("Aktifkan mode root") { s.setRoot(true) }
+            Btn("Aktifkan Mode ADB (Shizuku)") { s.setAdb(true) }
+        }
+        if (!s.rootMode && s.rootPresent) {
+            Spacer(Modifier.height(8.dp))
+            Btn("Aktifkan mode root", primary = false) { s.setRoot(true) }
         }
     }
 }
@@ -475,7 +482,8 @@ private fun SelectionBar(s: AppState, t: Tab) {
             BarAction(Icons.Rounded.ContentCopy, "Salin") { s.cut(t, move = false) }
             BarAction(Icons.Rounded.DriveFileMove, "Pindah") { s.cut(t, move = true) }
             BarAction(Icons.Rounded.DriveFileRenameOutline, "Ganti nama", enabled = one != null) { s.askRename(t) }
-            BarAction(Icons.Rounded.DeleteOutline, "Hapus", tint = p.bad) { s.askDelete(t) }
+            if (s.inTrash(t)) BarAction(Icons.Rounded.RestoreFromTrash, "Pulihkan") { s.restore(t) }
+            else BarAction(Icons.Rounded.DeleteOutline, "Sampah", tint = p.bad) { s.trash(t) }
             Box(Modifier.weight(1f)) {
                 BarItem(Icons.Rounded.MoreHoriz, "Lainnya") { more = true }
                 Menu(more, { more = false }) {
@@ -492,6 +500,7 @@ private fun SelectionBar(s: AppState, t: Tab) {
                         MenuItem("Salin path", Icons.Rounded.Link) { more = false; s.copyPath(one) }
                         MenuItem("Properti", Icons.Rounded.Info) { more = false; s.dialog = Dlg.Props(one) }
                     }
+                    MenuItem("Hapus permanen", Icons.Rounded.DeleteForever) { more = false; s.askDelete(t) }
                 }
             }
         }

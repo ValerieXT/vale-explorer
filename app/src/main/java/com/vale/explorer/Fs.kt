@@ -40,9 +40,17 @@ data class Vol(val name: String, val short: String, val path: String, val total:
 class FsException(msg: String) : Exception(msg)
 
 object Fs {
-    /** Mode root aktif dan izin su sudah diberikan: semua operasi lewat shell root. */
-    @Volatile var rootMode = false
-    val viaRoot get() = rootMode && Root.grant()
+    /** Mode akses lanjutan. Saat aktif dan izinnya ada, semua operasi lewat shell (root atau ADB). */
+    @Volatile var priv = Priv.NONE
+    val viaRoot get() = when (priv) {
+        Priv.ROOT -> Root.grant()
+        Priv.ADB -> Adb.granted()
+        Priv.NONE -> false
+    }
+
+    /** Folder sementara yang bisa ditulis shell aktif: user shell (ADB) tidak bisa menulis ke /data/data aplikasi. */
+    private fun scratch(ctx: Context): File =
+        (if (priv == Priv.ADB) ctx.externalCacheDir ?: ctx.cacheDir else ctx.cacheDir)
 
     val home: String = Environment.getExternalStorageDirectory().path
 
@@ -55,12 +63,19 @@ object Fs {
     fun list(path: String): Pair<List<FItem>, Boolean> {
         val f = File(path)
         val arr = f.listFiles()
-        if (arr != null && (arr.isNotEmpty() || !rootMode)) return arr.map { it.toItem() } to false
+        if (arr != null && (arr.isNotEmpty() || priv == Priv.NONE)) return arr.map { it.toItem() } to false
         if (viaRoot) return rootList(path) to true
         if (arr != null) return emptyList<FItem>() to false
+        if (!f.exists()) {
+            if (path == trash) return emptyList<FItem>() to false // Sampah dibuat saat pertama dipakai
+            throw FsException("Folder tidak ditemukan")
+        }
         throw FsException(
-            if (rootMode) "Izin root ditolak. Buka Magisk/KernelSU dan izinkan Vale Explorer"
-            else "Folder ini terkunci. Aktifkan Mode root di Beranda untuk membukanya"
+            when (priv) {
+                Priv.ROOT -> "Izin root ditolak. Buka Magisk/KernelSU dan izinkan Vale Explorer"
+                Priv.ADB -> "Shizuku belum berjalan atau izinnya dicabut. Buka Shizuku, mulai lewat Wireless debugging"
+                Priv.NONE -> "Folder ini terkunci oleh Android. Aktifkan Mode ADB (Shizuku) atau Mode root di Beranda"
+            }
         )
     }
 
@@ -122,7 +137,7 @@ object Fs {
             val bytes = f.inputStream().use { it.readNBytesCompat(TEXT_LIMIT) }
             return String(bytes) to (len > TEXT_LIMIT)
         }
-        if (!viaRoot) throw FsException("File ini butuh akses root")
+        if (!viaRoot) throw FsException("File ini butuh Mode ADB atau Mode root")
         val r = Root.exec("head -c $TEXT_LIMIT ${q(path)}")
         if (!r.ok) throw FsException(r.err.ifBlank { "Gagal membaca file" })
         val total = Root.exec("stat -c %s ${q(path)}").out.trim().toLongOrNull() ?: 0
@@ -132,7 +147,7 @@ object Fs {
     fun writeText(ctx: Context, path: String, text: String) {
         if (viaRoot) {
             // cat > target mempertahankan pemilik dan izin file aslinya.
-            val tmp = File(ctx.cacheDir, "edit.tmp").apply { writeText(text) }
+            val tmp = File(scratch(ctx), "edit.tmp").apply { writeText(text) }
             sh("cat ${q(tmp.path)} > ${q(path)}")
             tmp.delete()
         } else File(path).writeText(text)
@@ -185,16 +200,26 @@ object Fs {
     }
 
     /** Salin atau pindah ke folder tujuan. Nama bentrok jadi "nama (1).ext". */
-    fun transfer(src: String, dstDir: String, move: Boolean) {
+    /** Mengembalikan path hasil di folder tujuan. */
+    fun transfer(src: String, dstDir: String, move: Boolean): String {
         val s = File(src)
         if (dstDir == s.path || dstDir.startsWith(s.path + "/"))
             throw FsException("Tidak bisa memasukkan folder ke dalam dirinya sendiri")
-        if (move && s.parent == dstDir) return
+        if (move && s.parent == dstDir) return s.path
         val t = unique(File(dstDir, s.name))
-        if (viaRoot) return sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}")
-        if (move && s.renameTo(t)) return
+        if (viaRoot) { sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}"); return t.path }
+        if (move && s.renameTo(t)) return t.path
         if (!s.copyRecursively(t, overwrite = false)) throw FsException("Gagal menyalin ${s.name}")
         if (move && !s.deleteRecursively()) throw FsException("${s.name} tersalin, tapi file asal gagal dihapus")
+        return t.path
+    }
+
+    /** Sampah: folder tersembunyi di penyimpanan internal. Dipindah, bukan disalin, jadi cepat untuk file besar. */
+    val trash: String get() = "$home/.ValeTrash"
+
+    fun toTrash(path: String): String {
+        if (!File(trash).exists()) { if (viaRoot) sh("mkdir -p ${q(trash)}") else File(trash).mkdirs() }
+        return transfer(path, trash, move = true)
     }
 
     fun unique(f: File): File {
@@ -248,10 +273,12 @@ object Fs {
     fun readable(ctx: Context, item: FItem): File {
         val f = File(item.path)
         if (f.canRead()) return f
-        if (!viaRoot) throw FsException("File ini butuh akses root")
-        val dir = File(ctx.cacheDir, "open").apply { mkdirs() }
+        if (!viaRoot) throw FsException("File ini butuh Mode ADB atau Mode root")
+        val dir = File(scratch(ctx), "open").apply { mkdirs() }
         val t = File(dir, item.name)
-        sh("cp ${q(item.path)} ${q(t.path)} && chmod 644 ${q(t.path)} && chown ${android.os.Process.myUid()} ${q(t.path)}")
+        // Di penyimpanan bersama (mode ADB) pemilik file diatur sistem; chmod/chown hanya untuk cache internal (root).
+        sh(if (priv == Priv.ADB) "cp ${q(item.path)} ${q(t.path)}"
+           else "cp ${q(item.path)} ${q(t.path)} && chmod 644 ${q(t.path)} && chown ${android.os.Process.myUid()} ${q(t.path)}")
         return t
     }
 

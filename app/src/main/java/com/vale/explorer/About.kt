@@ -45,7 +45,6 @@ import kotlin.math.roundToInt
 private const val DEV_NAME = "Valerie Xaviera"
 private const val DEV_WA = "+628 1818 7373 49"
 private const val DEV_WA_LINK = "https://wa.me/6281818737349"
-private val brand = Color(0xFF2F5BEA)
 
 /** Tentang aplikasi: susunan dan alur update sama dengan Kasir BSJ. */
 @Composable
@@ -63,9 +62,10 @@ fun AboutScreen(s: AppState) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.padding(start = 2.dp, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(60.dp).clip(RoundedCornerShape(15.dp)).background(brand), contentAlignment = Alignment.Center) {
-                    Text("VE", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp)
-                }
+                androidx.compose.foundation.Image(
+                    androidx.compose.ui.res.painterResource(R.drawable.logo), "Ikon Vale Explorer",
+                    Modifier.size(60.dp).clip(RoundedCornerShape(15.dp)),
+                )
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("Vale Explorer", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, color = p.ink)

@@ -1,9 +1,13 @@
 package com.vale.explorer
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.lifecycleScope
 
 class MainActivity : ComponentActivity() {
@@ -13,7 +17,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         state = AppState(this, lifecycleScope, intent.getStringExtra(EXTRA_PATH))
-        setContent { ValeTheme { ExplorerApp(state) } }
+        setContent {
+            val dark = when (state.theme) {
+                Theme.LIGHT -> false
+                Theme.DARK -> true
+                Theme.AUTO -> isSystemInDarkTheme()
+            }
+            // Ikon status bar mengikuti tema aplikasi, bukan tema sistem.
+            LaunchedEffect(dark) {
+                val bar = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
+                else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                enableEdgeToEdge(bar, bar)
+            }
+            ValeTheme(dark) { ExplorerApp(state) }
+        }
     }
 
     override fun onResume() {

@@ -1,9 +1,13 @@
 package com.vale.explorer
 
+import android.content.pm.PackageManager
+import rikka.shizuku.Shizuku
 import java.io.File
 import kotlin.concurrent.thread
 
-/** Akses root lewat `su -c`. Tiap perintah memanggil su sendiri: lebih lambat sedikit, tapi tidak ada sesi yang bisa macet. */
+/** Jalur akses lanjutan: ROOT lewat su, ADB lewat Shizuku (hak user shell, cukup untuk Android/data tanpa root). */
+enum class Priv { NONE, ROOT, ADB }
+
 object Root {
     data class Res(val ok: Boolean, val out: String, val err: String)
 
@@ -17,10 +21,17 @@ object Root {
     }
 
     /** Meminta izin root (Magisk/KernelSU menampilkan dialog sekali). Hasil disimpan. */
-    fun grant(): Boolean = granted ?: exec("id").let { it.ok && it.out.contains("uid=0") }.also { granted = it }
+    fun grant(): Boolean = granted ?: shell { ProcessBuilder("su", "-c", "id").start() }
+        .let { it.ok && it.out.contains("uid=0") }.also { granted = it }
 
-    fun exec(cmd: String): Res = try {
-        val p = ProcessBuilder("su", "-c", cmd).start()
+    /** Jalankan perintah sesuai mode akses yang aktif. */
+    fun exec(cmd: String): Res = when (Fs.priv) {
+        Priv.ADB -> shell { Adb.process(cmd) }
+        else -> shell { ProcessBuilder("su", "-c", cmd).start() }
+    }
+
+    private fun shell(start: () -> Process): Res = try {
+        val p = start()
         var err = ""
         val t = thread { err = p.errorStream.bufferedReader().readText() }
         val out = p.inputStream.bufferedReader().readText()
@@ -28,9 +39,28 @@ object Root {
         t.join()
         Res(code == 0, out, err.trim())
     } catch (e: Exception) {
-        Res(false, "", e.message ?: "su tidak tersedia")
+        Res(false, "", e.message ?: "Shell tidak tersedia")
     }
 
     /** Kutip argumen shell: 'abc' dengan ' di dalamnya di-escape. */
     fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+}
+
+/** Shizuku: aplikasi pihak ketiga yang menjalankan layanan dengan hak ADB setelah diaktifkan lewat Wireless debugging. */
+object Adb {
+    const val REQ = 4711
+
+    fun running(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+    fun granted(): Boolean = running() && runCatching {
+        !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    // Shizuku 13 menyembunyikan newProcess; tetap dipakai lewat refleksi seperti aplikasi pengelola file lain.
+    private val newProcess by lazy {
+        Shizuku::class.java.getDeclaredMethod(
+            "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java,
+        ).apply { isAccessible = true }
+    }
+
+    fun process(cmd: String): Process = newProcess.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
 }

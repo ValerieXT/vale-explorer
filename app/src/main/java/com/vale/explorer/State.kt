@@ -31,7 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class Listing(val items: List<FItem>, val viaRoot: Boolean, val error: String?)
+class Listing(val items: List<FItem>, val via: Priv, val error: String?)
+enum class Theme(val label: String) { AUTO("Otomatis"), LIGHT("Terang"), DARK("Gelap") }
 class Clip(val items: List<FItem>, val move: Boolean)
 
 sealed interface Dlg {
@@ -74,6 +75,7 @@ class Tab(start: String?) {
 fun Fs.label(p: String) = when (p) {
     "/" -> "Root"
     home -> "Internal"
+    trash -> "Sampah"
     // Akar kartu SD bernama UUID volume (mis. 0000-0000), tidak bermakna bagi pengguna.
     else -> if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
 }
@@ -88,8 +90,14 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var showHidden by mutableStateOf(prefs.getBoolean("hidden", false)); private set
     var sortBy by mutableStateOf(runCatching { SortBy.valueOf(prefs.getString("sort", "NAME")!!) }.getOrDefault(SortBy.NAME)); private set
     var sortAsc by mutableStateOf(prefs.getBoolean("asc", true)); private set
-    var rootMode by mutableStateOf(false); private set
+    var priv by mutableStateOf(Priv.NONE); private set
+    val rootMode get() = priv == Priv.ROOT
+    val adbMode get() = priv == Priv.ADB
     val rootPresent = Root.present()
+    var theme by mutableStateOf(runCatching { Theme.valueOf(prefs.getString("theme", "AUTO")!!) }.getOrDefault(Theme.AUTO)); private set
+    var fabOpen by mutableStateOf(false)
+    var sortOpen by mutableStateOf(false)
+    private val trashIndex = act.getSharedPreferences("trash", Context.MODE_PRIVATE)
 
     var hasAccess by mutableStateOf(hasAllFiles()); private set
     var clip by mutableStateOf<Clip?>(null)
@@ -109,7 +117,21 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     private var searchJob: Job? = null
 
     init {
-        if (prefs.getBoolean("root", false) && rootPresent) setRoot(true, quiet = true)
+        when (prefs.getString("priv", null) ?: if (prefs.getBoolean("root", false)) "ROOT" else "NONE") {
+            "ROOT" -> if (rootPresent) setRoot(true, quiet = true)
+            "ADB" -> { Fs.priv = Priv.ADB; priv = Priv.ADB }
+        }
+        // Layanan Shizuku bisa tersambung belakangan (mis. baru dinyalakan): muat ulang tab saat itu terjadi.
+        runCatching {
+            rikka.shizuku.Shizuku.addBinderReceivedListenerSticky {
+                if (adbMode) act.runOnUiThread { tabs.forEach { t -> t.path?.let { load(t, it, quiet = true) } } }
+            }
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener { code, result ->
+                if (code == Adb.REQ) act.runOnUiThread {
+                    if (result == PackageManager.PERMISSION_GRANTED) enableAdb() else toast("Izin Shizuku ditolak")
+                }
+            }
+        }
         scope.launch {
             Updater.events.collect { e ->
                 upd = when (e) {
@@ -159,22 +181,44 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     }
     fun setAutoUpdate(on: Boolean) { autoUpd = on; prefs.edit().putBoolean("upd_auto", on).apply() }
 
+    fun chooseTheme(v: Theme) { theme = v; prefs.edit().putString("theme", v.name).apply() }
+
+    private fun applyPriv(p: Priv) {
+        Fs.priv = p; priv = p
+        prefs.edit().putString("priv", p.name).apply()
+        tabs.forEach { t -> t.listings.clear(); t.path?.let { load(t, it, quiet = true) } }
+    }
+
     fun setRoot(on: Boolean, quiet: Boolean = false) {
-        if (!on) {
-            Fs.rootMode = false; rootMode = false
-            prefs.edit().putBoolean("root", false).apply()
-            return
-        }
+        if (!on) { if (rootMode) applyPriv(Priv.NONE); return }
         scope.launch {
             busy = if (quiet) null else "Meminta izin root"
             val ok = withContext(Dispatchers.IO) { Root.grant() }
             busy = null
-            Fs.rootMode = ok; rootMode = ok
-            prefs.edit().putBoolean("root", ok).apply()
-            if (!ok && !quiet) toast("Izin root ditolak atau perangkat belum di-root")
-            if (ok) tabs.forEach { t -> t.path?.let { load(t, it, quiet = true) } }
+            if (ok) applyPriv(Priv.ROOT)
+            else if (!quiet) toast("Izin root ditolak atau perangkat belum di-root")
         }
     }
+
+    /** Mode ADB lewat Shizuku: membuka Android/data dan Android/obb tanpa root, sama seperti iADB. */
+    fun setAdb(on: Boolean) {
+        if (!on) { if (adbMode) applyPriv(Priv.NONE); return }
+        when {
+            !Adb.running() -> dialog = Dlg.Confirm(
+                "Shizuku belum berjalan",
+                "Mode ADB memakai aplikasi Shizuku. Pasang Shizuku, buka, lalu tekan Mulai lewat Wireless debugging. Setelah itu aktifkan lagi Mode ADB di sini.",
+                "Buka Shizuku",
+            ) {
+                val launch = act.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                if (launch != null) act.startActivity(launch)
+                else openUrl("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api")
+            }
+            Adb.granted() -> enableAdb()
+            else -> runCatching { rikka.shizuku.Shizuku.requestPermission(Adb.REQ) }.onFailure { toast("Versi Shizuku terlalu lama") }
+        }
+    }
+
+    private fun enableAdb() { applyPriv(Priv.ADB); toast("Mode ADB aktif") }
 
     // ---------- tab ----------
 
@@ -237,8 +281,8 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         if (!quiet) t.refreshing = true
         scope.launch {
             val l = withContext(Dispatchers.IO) {
-                try { Fs.list(p).let { (items, root) -> Listing(items, root, null) } }
-                catch (e: Exception) { Listing(emptyList(), false, e.message ?: "Gagal membuka folder") }
+                try { Fs.list(p).let { (items, shell) -> Listing(items, if (shell) Fs.priv else Priv.NONE, null) } }
+                catch (e: Exception) { Listing(emptyList(), Priv.NONE, e.message ?: "Gagal membuka folder") }
             }
             t.listings[p] = l
             t.refreshing = false
@@ -360,10 +404,41 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     fun askDelete(t: Tab) {
         val items = t.selected.values.toList()
+        if (items.isEmpty()) return
         val what = if (items.size == 1) "“${items[0].name}”" else "${items.size} item"
-        dialog = Dlg.Confirm("Hapus $what?", "Tindakan ini tidak bisa dibatalkan. File tidak masuk ke tempat sampah.", "Hapus") {
+        dialog = Dlg.Confirm("Hapus permanen $what?", "Tindakan ini tidak bisa dibatalkan. File tidak masuk ke Sampah.", "Hapus") {
             t.selected.clear()
-            op("Menghapus $what") { items.forEach { Fs.delete(it.path) } }
+            op("Menghapus $what") { items.forEach { Fs.delete(it.path); trashIndex.edit().remove(it.path).apply() } }
+        }
+    }
+
+    fun inTrash(t: Tab) = t.path == Fs.trash
+
+    /** Pindah ke Sampah; lokasi asal dicatat supaya bisa dipulihkan. Di dalam Sampah, hapus berarti permanen. */
+    fun trash(t: Tab) {
+        if (inTrash(t)) return askDelete(t)
+        val items = t.selected.values.toList()
+        if (items.isEmpty()) return
+        t.selected.clear()
+        op("Memindah ${items.size} item ke Sampah", after = { toast("${items.size} item dipindah ke Sampah") }) {
+            items.forEach { f -> trashIndex.edit().putString(Fs.toTrash(f.path), Fs.parent(f.path)).apply() }
+        }
+    }
+
+    fun restore(t: Tab) {
+        val items = t.selected.values.toList()
+        t.selected.clear()
+        op("Memulihkan ${items.size} item") {
+            items.forEach { f ->
+                Fs.transfer(f.path, trashIndex.getString(f.path, null) ?: Fs.home, move = true)
+                trashIndex.edit().remove(f.path).apply()
+            }
+        }
+    }
+
+    fun askEmptyTrash() {
+        dialog = Dlg.Confirm("Kosongkan Sampah?", "Semua isi Sampah dihapus permanen.", "Kosongkan") {
+            op("Mengosongkan Sampah") { Fs.delete(Fs.trash); trashIndex.edit().clear().apply() }
         }
     }
 
