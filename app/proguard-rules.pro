@@ -10,3 +10,11 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.conscrypt.**
 -dontwarn javax.naming.**
+
+# 7-Zip-JBinding: kode native memanggil kelas dan callback Java lewat nama.
+-keep class net.sf.sevenzipjbinding.** { *; }
+-keep class * implements net.sf.sevenzipjbinding.IArchiveExtractCallback { *; }
+-keep class * implements net.sf.sevenzipjbinding.IOutCreateCallback { *; }
+-keep class * implements net.sf.sevenzipjbinding.IArchiveOpenCallback { *; }
+-keep class * implements net.sf.sevenzipjbinding.ISequentialOutStream { *; }
+-keep class * implements net.sf.sevenzipjbinding.ISequentialInStream { *; }

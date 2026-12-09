@@ -96,6 +96,23 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.Subtitles
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.os.Build
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.SeekParameters
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -196,13 +213,36 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     }
     BackHandler { s.openMedia = null }
 
+    // Film lanskap otomatis tampil lanskap; tombol putar layar mengambil alih. Orientasi bebas lagi saat pemutar ditutup.
+    val act = ctx as? Activity
+    var userOrient by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } }
+    DisposableEffect(player, video) {
+        val l = object : Player.Listener {
+            override fun onVideoSizeChanged(vs: VideoSize) {
+                if (!video || userOrient || vs.width == 0 || vs.height == 0) return
+                val sideways = vs.unappliedRotationDegrees % 180 != 0
+                val w = (if (sideways) vs.height else vs.width) * vs.pixelWidthHeightRatio
+                val h = if (sideways) vs.width else vs.height
+                act?.requestedOrientation = if (w > h) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+    val rotate = {
+        userOrient = true
+        val land = ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        act?.requestedOrientation = if (land) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
     val toggle = { if (player.isPlaying) player.pause() else { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() } }
     val prev = { if (player.currentPosition > 3000 || !player.hasPreviousMediaItem()) player.seekTo(0) else player.seekToPreviousMediaItem() }
     val next = { if (player.hasNextMediaItem()) player.seekToNextMediaItem() }
     val sub = "${index + 1} dari ${playlist.size}"
 
-    if (video) VideoUi(player, playing, pos, dur, title, sub, err, controls, speed, subName, subsOn,
-        onControls = { controls = it }, onToggle = toggle, onPrev = prev, onNext = next,
+    if (video) VideoUi(player, playing, pos, dur, title, sub, err, controls, speed, subName, subsOn, playlist.getOrNull(index)?.let { File(it.path) },
+        onControls = { controls = it }, onRotate = rotate, onToggle = toggle, onPrev = prev, onNext = next,
         onSeek = { player.seekTo(it) }, onSpeed = { speed = it; player.setPlaybackSpeed(it) },
         onSubs = ::setSubs, onPickSub = { pickSub.launch(arrayOf("*/*")) }, onClose = { s.openMedia = null })
     else AudioUi(playlist.getOrNull(index), playing, pos, dur, title, artist, sub, err, speed, repeat,
@@ -219,13 +259,26 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
 @Composable
 private fun VideoUi(
     player: ExoPlayer, playing: Boolean, pos: Long, dur: Long, title: String, sub: String, err: String?, controls: Boolean, speed: Float,
-    subName: String?, subsOn: Boolean,
-    onControls: (Boolean) -> Unit, onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
+    subName: String?, subsOn: Boolean, file: File?,
+    onControls: (Boolean) -> Unit, onRotate: () -> Unit, onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
     onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onClose: () -> Unit,
 ) {
     var flash by remember { mutableStateOf<Pair<Boolean, Long>?>(null) } // (maju?, waktu) untuk penanda ±5 dtk
     var boost by remember { mutableStateOf(false) }
     var subMenu by remember { mutableStateOf(false) }
+    // Saat penggeser dipegang: jeda, lompat ke frame kunci terdekat (cepat) supaya gambar ikut bergerak; lepas = posisi tepat.
+    var scrubbing by remember { mutableStateOf(false) }
+    var resume by remember { mutableStateOf(false) }
+    var lastSeek by remember { mutableLongStateOf(0L) }
+    val scrub: (Float?) -> Unit = { f ->
+        if (f != null) {
+            if (!scrubbing) { scrubbing = true; resume = player.isPlaying; player.pause(); player.setSeekParameters(SeekParameters.CLOSEST_SYNC) }
+            val now = System.currentTimeMillis()
+            if (now - lastSeek > 70) { lastSeek = now; player.seekTo((f * player.duration.coerceAtLeast(0)).toLong()) }
+        } else if (scrubbing) {
+            scrubbing = false; player.setSeekParameters(SeekParameters.EXACT); if (resume) player.play()
+        }
+    }
     val seekBy = { ms: Long ->
         onSeek((player.currentPosition + ms).coerceIn(0, player.duration.coerceAtLeast(0)))
         flash = (ms > 0) to System.currentTimeMillis()
@@ -314,6 +367,7 @@ private fun VideoUi(
                             MenuItem("Pilih file subtitle", Icons.Rounded.Subtitles) { subMenu = false; onPickSub() }
                         }
                     }
+                    IconBtn(Icons.Rounded.ScreenRotation, "Putar layar", tint = Color.White, onClick = onRotate)
                     SpeedChip(speed, Color.White, onSpeed)
                 }
                 Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -328,7 +382,10 @@ private fun VideoUi(
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
                         .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
-                    SeekBar(pos, dur, Color.White, Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.75f), onSeek)
+                    SeekBar(
+                        pos, dur, Color.White, Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.75f), onSeek,
+                        onDrag = { f -> scrub(f) }, preview = { ms -> FramePreview(file, ms) },
+                    )
                     Text(
                         "Ketuk: jeda/putar · ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×",
                         color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -407,22 +464,82 @@ private fun SpeedChip(speed: Float, color: Color, onSpeed: (Float) -> Unit) {
     )
 }
 
-/** Penggeser posisi: nilai saat diseret dipegang lokal supaya tidak melompat-lompat mengikuti pemutar. */
+/**
+ * Penggeser posisi tipis ala iOS: menebal saat dipegang, nilai saat diseret dipegang lokal.
+ * [onDrag] memberi tahu posisi selama diseret (null = dilepas); [preview] tampil di atas jari.
+ */
 @Composable
-private fun SeekBar(pos: Long, dur: Long, active: Color, track: Color, text: Color, onSeek: (Long) -> Unit) {
+private fun SeekBar(
+    pos: Long, dur: Long, active: Color, track: Color, text: Color, onSeek: (Long) -> Unit,
+    onDrag: (Float?) -> Unit = {}, preview: (@Composable (Long) -> Unit)? = null,
+) {
     var drag by remember { mutableStateOf<Float?>(null) }
     val v = drag ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
-    Slider(
-        value = v, onValueChange = { drag = it },
-        onValueChangeFinished = { drag?.let { onSeek((it * dur).toLong()) }; drag = null },
-        colors = SliderDefaults.colors(thumbColor = active, activeTrackColor = active, inactiveTrackColor = track),
-    )
+    val bar by animateDpAsState(if (drag != null) 10.dp else 5.dp, spring(dampingRatio = 1f, stiffness = 700f), label = "bar")
+    val knob by animateDpAsState(if (drag != null) 20.dp else 13.dp, spring(dampingRatio = 0.7f, stiffness = 600f), label = "knob")
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(36.dp)
+            .pointerInput(dur) {
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> drag = (o.x / size.width).coerceIn(0f, 1f); onDrag(drag) },
+                    onDragEnd = { val f = drag; drag = null; onDrag(null); f?.let { onSeek((it * dur).toLong()) } },
+                    onDragCancel = { drag = null; onDrag(null) },
+                ) { ch, _ -> ch.consume(); drag = (ch.position.x / size.width).coerceIn(0f, 1f); onDrag(drag) }
+            }
+            .pointerInput(dur) { detectTapGestures { o -> onSeek(((o.x / size.width).coerceIn(0f, 1f) * dur).toLong()) } },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(bar).clip(CircleShape).background(track)) {
+            Box(Modifier.fillMaxWidth(v).fillMaxHeight().background(active))
+        }
+        Box(Modifier.offset(x = maxWidth * v - knob / 2).size(knob).shadow(3.dp, CircleShape).clip(CircleShape).background(active))
+        if (drag != null && preview != null) {
+            val w = 168.dp
+            Box(Modifier.offset(x = (maxWidth * v - w / 2).coerceIn(0.dp, (maxWidth - w).coerceAtLeast(0.dp)), y = (-82).dp).width(w)) {
+                preview((v * dur).toLong())
+            }
+        }
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(time(if (drag != null) (v * dur).toLong() else pos), color = text, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
-        Text("-" + time((dur - (if (drag != null) (v * dur).toLong() else pos)).coerceAtLeast(0)), color = text, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+        val at = if (drag != null) (v * dur).toLong() else pos
+        Text(time(at), color = text, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+        Text("-" + time((dur - at).coerceAtLeast(0)), color = text, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val frameIo = Dispatchers.IO.limitedParallelism(1) // MediaMetadataRetriever tidak aman dipakai paralel
+
+/** Gelembung pratinjau: frame video di posisi yang sedang digeser, plus waktunya. */
+@Composable
+private fun FramePreview(file: File?, ms: Long) {
+    val retr = remember(file) { file?.let { f -> runCatching { MediaMetadataRetriever().apply { setDataSource(f.path) } }.getOrNull() } }
+    DisposableEffect(retr) { onDispose { runCatching { retr?.release() } } }
+    var img by remember { mutableStateOf<ImageBitmap?>(null) }
+    val cur by rememberUpdatedState(ms)
+    LaunchedEffect(retr) {
+        if (retr == null) return@LaunchedEffect
+        snapshotFlow { cur / 200 }.distinctUntilChanged().collectLatest { q ->
+            val us = q * 200_000L
+            withContext(frameIo) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 27) retr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 336, 190)
+                    else retr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull()
+            }?.let { img = it.asImageBitmap() }
+        }
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).shadow(10.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
+                .background(Color.Black).border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(10.dp)),
+        ) { img?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) } }
+        Text(
+            time(ms), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"),
+            modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
 private fun time(ms: Long): String {
     val t = ms / 1000; val h = t / 3600; val m = (t % 3600) / 60; val s = t % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)

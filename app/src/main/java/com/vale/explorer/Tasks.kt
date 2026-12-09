@@ -116,8 +116,8 @@ object Tasks {
             } catch (e: CancellationException) {
                 t.status = TaskStatus.CANCELLED
             } catch (e: Exception) {
-                t.error = e.message ?: "Gagal"
-                t.status = TaskStatus.FAILED
+                if (t.job?.isCancelled == true) t.status = TaskStatus.CANCELLED
+                else { t.error = e.message ?: "Gagal"; t.status = TaskStatus.FAILED }
             } finally {
                 pub.cancel()
                 withContext(NonCancellable + Dispatchers.Main) {

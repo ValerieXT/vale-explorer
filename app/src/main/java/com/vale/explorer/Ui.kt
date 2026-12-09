@@ -111,6 +111,15 @@ fun ExplorerApp(s: AppState) {
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AdbSetupScreen(s) }
+        // Penjelajah arsip di bawah penampil: file yang dibuka dari dalam arsip tampil di atasnya.
+        val arc = s.archive
+        val lastArc = remember { mutableStateOf<FItem?>(null) }
+        if (arc != null) lastArc.value = arc
+        AnimatedVisibility(
+            arc != null,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { lastArc.value?.let { ArchiveViewer(s, it) } }
 
         val v = s.viewer
         val last = remember { mutableStateOf<FItem?>(null) }
@@ -514,8 +523,11 @@ private fun SelectionBar(s: AppState, t: Tab) {
                 BarItem(Icons.Rounded.MoreHoriz, "Lainnya") { more = true }
                 Menu(more, { more = false }) {
                     if (items.any { !it.isDir }) MenuItem("Bagikan", Icons.Rounded.Share) { more = false; s.share(items); t.selected.clear() }
-                    MenuItem("Kompres ke ZIP", Icons.Rounded.FolderZip) { more = false; s.zip(t) }
-                    if (one != null && one.ext == "zip") MenuItem("Ekstrak di sini", Icons.Rounded.Unarchive) { more = false; s.unzip(t) }
+                    MenuItem("Kompres…", Icons.Rounded.FolderZip) { more = false; s.zip(t) }
+                    if (one != null && one.kind != Kind.APK && Arc.canOpen(one)) {
+                        MenuItem("Lihat isi arsip", Icons.Rounded.FolderOpen) { more = false; t.selected.clear(); s.archive = one }
+                        MenuItem("Ekstrak ke folder", Icons.Rounded.Unarchive) { more = false; s.unzip(t) }
+                    }
                     if (one != null && !one.isDir) MenuItem("Buka dengan", Icons.Rounded.OpenInBrowser) { more = false; t.selected.clear(); s.openExternal(one, chooser = true) }
                     if (one != null && !one.isDir) MenuItem("Buka sebagai teks", Icons.Rounded.Description) { more = false; t.selected.clear(); s.viewer = one }
                     if (one != null && one.isDir) {
@@ -632,8 +644,90 @@ private fun Dialogs(s: AppState) {
                 dismissButton = { TextButton({ s.copyPath(f) }) { Text("Salin path", color = p.ink2) } },
             )
         }
+        is Dlg.Compress -> CompressDialog(s, d)
+        is Dlg.Password -> {
+            var v by remember(d) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { s.dialog = null },
+                shape = RoundedCornerShape(20.dp),
+                title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium) },
+                text = {
+                    OutlinedTextField(
+                        v, { v = it }, singleLine = true, shape = RoundedCornerShape(10.dp), label = { Text("Kata sandi") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.accent, unfocusedBorderColor = p.line),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = { TextButton({ s.dialog = null; d.onOk(v) }, enabled = v.isNotEmpty()) { Text("Buka", fontWeight = FontWeight.Medium) } },
+                dismissButton = { TextButton({ s.dialog = null }) { Text("Batal", color = p.ink2) } },
+            )
+        }
         null -> Unit
     }
+}
+
+/** Dialog kompres: nama, format, tingkat kompresi, dan uji integritas setelah selesai. */
+@Composable
+private fun CompressDialog(s: AppState, d: Dlg.Compress) {
+    val p = pal
+    var name by remember(d) { mutableStateOf(d.name) }
+    var fmt by remember(d) { mutableStateOf(ArcFormat.SEVEN_ZIP) }
+    var level by remember(d) { mutableStateOf(ArcLevel.MAX) }
+    var verify by remember(d) { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = { s.dialog = null },
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("Kompres ${if (d.items.size == 1) "1 item" else "${d.items.size} item"}", fontSize = 18.sp, fontWeight = FontWeight.Medium) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                OutlinedTextField(
+                    name, { name = it }, singleLine = true, shape = RoundedCornerShape(10.dp), label = { Text("Nama arsip") },
+                    suffix = { Text(".${fmt.ext}", color = p.ink3) },
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.accent, unfocusedBorderColor = p.line),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Format", fontSize = 13.sp, color = p.ink3)
+                ArcFormat.entries.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { f ->
+                            val on = f == fmt
+                            Column(
+                                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                    .background(if (on) p.accent.copy(alpha = 0.14f) else p.surface2)
+                                    .border(1.dp, if (on) p.accent else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .press { fmt = f }.padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(f.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (on) p.accentInk else p.ink)
+                                Text(f.note, fontSize = 11.sp, color = p.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                Text("Kompresi", fontSize = 13.sp, color = p.ink3)
+                Segmented(ArcLevel.entries.map { it.label }, level.ordinal, Modifier.fillMaxWidth()) { level = ArcLevel.entries[it] }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).press { verify = !verify }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Uji arsip setelah selesai", fontSize = 14.sp, color = p.ink)
+                        Text("Memastikan setiap file bisa dikembalikan utuh", fontSize = 12.sp, color = p.ink3)
+                    }
+                    IosSwitch(verify)
+                }
+                Text(
+                    "Semua format lossless: isi file kembali persis sama. 7Z Maksimal memberi hasil terkecil. RAR dan ISO hanya bisa dibuka dan diekstrak, karena pembuat RAR berlisensi tertutup.",
+                    fontSize = 12.sp, color = p.ink3, lineHeight = 17.sp,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton({ s.dialog = null; s.compress(d.items, d.dir, name.trim(), fmt, level, verify) }, enabled = name.isNotBlank() && !name.contains('/')) {
+                Text("Kompres", fontWeight = FontWeight.Medium)
+            }
+        },
+        dismissButton = { TextButton({ s.dialog = null }) { Text("Batal", color = p.ink2) } },
+    )
 }
 
 @Composable

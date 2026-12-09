@@ -41,6 +41,8 @@ sealed interface Dlg {
     class Input(val title: String, val initial: String, val action: String, val selectBase: Boolean = false, val onOk: (String) -> Unit) : Dlg
     class Confirm(val title: String, val text: String, val action: String, val onOk: () -> Unit) : Dlg
     class Props(val item: FItem) : Dlg
+    class Compress(val items: List<FItem>, val dir: String, val name: String) : Dlg
+    class Password(val title: String, val onOk: (String) -> Unit) : Dlg
 }
 
 sealed interface Upd {
@@ -117,6 +119,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var viewer by mutableStateOf<FItem?>(null)
     var openMedia by mutableStateOf<MediaOpen?>(null)
     var pdf by mutableStateOf<FItem?>(null)
+    var archive by mutableStateOf<FItem?>(null)
     var aboutOpen by mutableStateOf(false)
 
     var vols by mutableStateOf<List<Vol>>(emptyList()); private set
@@ -404,16 +407,67 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     }
 
     fun open(t: Tab, f: FItem) {
+        if (f.isDir) return go(t, f.path)
+        val siblings = t.results ?: t.path?.let { t.listings[it]?.items }?.let(::arrange) ?: listOf(f)
+        openFile(f, siblings)
+    }
+
+    /** Pilih penampil bawaan sesuai jenis file; yang tidak dikenal dibuka aplikasi lain. */
+    fun openFile(f: FItem, siblings: List<FItem> = listOf(f)) {
         when {
-            f.isDir -> go(t, f.path)
             f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.AUDIO -> {
-                val all = (t.results ?: t.path?.let { t.listings[it]?.items }?.let(::arrange) ?: listOf(f)).filter { it.kind == f.kind }
+                val all = siblings.filter { it.kind == f.kind }.ifEmpty { listOf(f) }
                 openMedia = MediaOpen(f.kind, all, all.indexOfFirst { it.path == f.path }.coerceAtLeast(0))
             }
             f.kind == Kind.PDF -> pdf = f
+            f.kind != Kind.APK && Arc.canOpen(f) -> archive = f
             Fs.isTextLike(f) -> viewer = f
             else -> openExternal(f, chooser = false)
         }
+    }
+
+    /** Buka satu file di dalam arsip: diekstrak ke cache dulu, lalu dibuka dengan penampil bawaan. */
+    fun openArchiveEntry(arc: FItem, e: ArcEntry, password: String?) {
+        scope.launch {
+            busy = "Membuka ${e.name}"
+            try {
+                val out = withContext(Dispatchers.IO) {
+                    val dir = File(act.cacheDir, "arsip/${System.nanoTime()}")
+                    Arc.open(Fs.readable(act, arc), password).use { it.extract(dir, intArrayOf(e.index), password, null) }
+                    File(dir, e.path)
+                }
+                with(Fs) { openFile(out.toItem()) }
+            } catch (x: ArcPasswordException) {
+                dialog = Dlg.Password("Kata sandi arsip") { pw -> openArchiveEntry(arc, e, pw) }
+            } catch (x: Exception) { toast(x.message ?: "Gagal membuka") } finally { busy = null }
+        }
+    }
+
+    /** Ekstrak arsip (seluruhnya atau satu subfolder) ke folder baru di sebelahnya, atau di tempat. */
+    fun extractArchive(f: FItem, newFolder: Boolean, password: String? = null, sub: String = "") {
+        val parent = File(f.path).parentFile ?: return
+        val base = f.name.replace(Regex("""\.(tar\.(gz|bz2|xz)|[^.]+)$""", RegexOption.IGNORE_CASE), "")
+        val dest = if (newFolder) Fs.unique(File(parent, (if (sub.isNotEmpty()) sub.substringAfterLast('/') else base).ifEmpty { "Ekstrak" })) else parent
+        Tasks.start(act, TaskKind.UNZIP, 1, dest.name, { File(f.path).length() }, { tk ->
+            Arc.open(Fs.readable(act, f), password).use { h ->
+                val idx = if (sub.isEmpty()) null else h.entries.filter { it.path == sub || it.path.startsWith("$sub/") }.map { it.index }.toIntArray()
+                h.extract(dest, idx, password, tk, flatten = if (sub.isEmpty()) "" else sub.substringBeforeLast('/', ""))
+            }
+        }) { tk ->
+            tabs.forEach { t -> t.path?.let { load(t, it, quiet = true) } }
+            if (tk.status == TaskStatus.FAILED) {
+                if (tk.error == ArcPasswordException().message) {
+                    Tasks.dismiss(tk)
+                    dialog = Dlg.Password("Kata sandi arsip") { pw -> extractArchive(f, newFolder, pw, sub) }
+                } else toast(tk.error ?: "Gagal")
+            }
+        }
+    }
+
+    fun compress(items: List<FItem>, dir: String, name: String, fmt: ArcFormat, level: ArcLevel, verify: Boolean) {
+        val paths = items.map { it.path }
+        val out = Fs.unique(File(dir, "$name.${fmt.ext}"))
+        task(TaskKind.ZIP, paths, out.name, measure = { Arc.inputBytes(paths) }) { tk -> Arc.create(paths, out, fmt, level, verify, tk) }
     }
 
     fun openExternal(f: FItem, chooser: Boolean) = scope.launch {
@@ -563,15 +617,13 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val dir = t.path ?: items.firstOrNull()?.path?.let(Fs::parent) ?: return
         val name = if (items.size == 1) items[0].name.substringBeforeLast('.').ifEmpty { items[0].name } else "Arsip"
         t.selected.clear()
-        val paths = items.map { it.path }
-        task(TaskKind.ZIP, paths, "$name.zip") { tk -> Fs.zip(paths, Fs.unique(File(dir, "$name.zip")), tk) }
+        dialog = Dlg.Compress(items, dir, name)
     }
 
     fun unzip(t: Tab) {
         val f = t.selected.values.singleOrNull() ?: return
         t.selected.clear()
-        val dest = Fs.unique(File(File(f.path).parentFile, f.name.substringBeforeLast('.')))
-        task(TaskKind.UNZIP, listOf(f.path), dest.name, measure = { File(f.path).length() }) { tk -> Fs.unzip(File(f.path), dest, tk) }
+        extractArchive(f, newFolder = true)
     }
 
     fun saveText(f: FItem, text: String, done: () -> Unit) = op("Menyimpan", after = done) { Fs.writeText(act, f.path, text) }

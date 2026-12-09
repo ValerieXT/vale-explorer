@@ -13,7 +13,7 @@ dependencyResolutionManagement {
         // Hanya untuk spake2-java (dipakai Kadb untuk pairing Wireless debugging).
         maven {
             url "https://jitpack.io"
-            content { includeGroup "com.github.Flyfish233" }
+            content { includeGroup "com.github.Flyfish233"; includeGroup "com.github.omicronapps" }
         }
     }
 }

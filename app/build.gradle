@@ -95,4 +95,6 @@ dependencies {
     // Pemutar video dan audio bawaan.
     implementation 'androidx.media3:media3-exoplayer:1.5.1'
     implementation 'androidx.media3:media3-ui:1.5.1'
+    // Mesin 7-Zip: buka/ekstrak RAR (termasuk RAR5), ISO, 7z, ZIP, TAR, GZ, dll; buat 7z/ZIP/TAR/GZ/BZ2.
+    implementation 'com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03'
 }
