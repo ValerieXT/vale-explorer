@@ -13,7 +13,9 @@ Pengelola file Android (Kotlin + Jetpack Compose). minSdk 26, targetSdk 34.
 - Sampah dengan pulihkan ke lokasi asal. Tema Otomatis, Terang, Gelap.
 - Salin, pindah, hapus, ganti nama, folder/file baru, kompres dan ekstrak ZIP, bagikan, buka dengan, salin path, properti (termasuk ukuran folder).
 - Cari berkas di dalam folder (rekursif), urutkan nama/ukuran/tanggal/jenis, tampilkan file tersembunyi.
-- Thumbnail foto dan video, penampil dan editor teks (maks 512 KB), ringkasan isi penyimpanan per jenis.
+- Penampil bawaan: foto (geser antar foto, cubit/ketuk dua kali untuk zoom, tarik ke bawah untuk menutup), pemutar video dan audio (Media3, daftar putar folder, kecepatan, ulang), pembaca PDF (PdfRenderer), editor teks (maks 512 KB).
+- Salin, pindah, hapus, Sampah, ZIP berjalan sebagai tugas latar dengan progres per byte, kecepatan dan sisa waktu, animasi berkas terbang, bisa dikecilkan jadi gelembung dan dibatalkan; tetap jalan saat aplikasi ditinggal (notifikasi progres).
+- Thumbnail foto dan video, ringkasan isi penyimpanan per jenis.
 - Tentang aplikasi + update lewat APK, alurnya sama dengan Kasir BSJ.
 
 ## Build lokal

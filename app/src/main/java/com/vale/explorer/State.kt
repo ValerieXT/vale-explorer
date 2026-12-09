@@ -34,6 +34,8 @@ import java.io.File
 class Listing(val items: List<FItem>, val via: Priv, val error: String?)
 enum class Theme(val label: String) { AUTO("Otomatis"), LIGHT("Terang"), DARK("Gelap") }
 class Clip(val items: List<FItem>, val move: Boolean)
+/** Foto, video atau audio yang dibuka di penampil bawaan, bersama file sejenis di folder yang sama. */
+class MediaOpen(val kind: Kind, val items: List<FItem>, val start: Int)
 
 sealed interface Dlg {
     class Input(val title: String, val initial: String, val action: String, val selectBase: Boolean = false, val onOk: (String) -> Unit) : Dlg
@@ -108,6 +110,8 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var busy by mutableStateOf<String?>(null)
     var dialog by mutableStateOf<Dlg?>(null)
     var viewer by mutableStateOf<FItem?>(null)
+    var openMedia by mutableStateOf<MediaOpen?>(null)
+    var pdf by mutableStateOf<FItem?>(null)
     var aboutOpen by mutableStateOf(false)
 
     var vols by mutableStateOf<List<Vol>>(emptyList()); private set
@@ -392,6 +396,11 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     fun open(t: Tab, f: FItem) {
         when {
             f.isDir -> go(t, f.path)
+            f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.AUDIO -> {
+                val all = (t.results ?: t.path?.let { t.listings[it]?.items }?.let(::arrange) ?: listOf(f)).filter { it.kind == f.kind }
+                openMedia = MediaOpen(f.kind, all, all.indexOfFirst { it.path == f.path }.coerceAtLeast(0))
+            }
+            f.kind == Kind.PDF -> pdf = f
             Fs.isTextLike(f) -> viewer = f
             else -> openExternal(f, chooser = false)
         }
@@ -449,11 +458,35 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         t.selected.clear()
     }
 
+    /** Operasi panjang: jalan di mesin tugas (bisa dikecilkan, dibatalkan, tetap jalan saat aplikasi ditinggal). */
+    private fun task(
+        kind: TaskKind, paths: List<String>, target: String?,
+        measure: () -> Long = { Fs.totalBytes(paths) }, onDone: () -> Unit = {}, work: (FileTask) -> Unit,
+    ) {
+        Tasks.start(act, kind, paths.size, target, measure, work) { tk ->
+            tabs.forEach { t -> t.path?.let { load(t, it, quiet = true) } }
+            when (tk.status) {
+                TaskStatus.DONE -> onDone()
+                TaskStatus.FAILED -> toast(tk.error ?: "Gagal")
+                else -> Unit
+            }
+        }
+    }
+
+    /** Pindah di volume yang sama cukup ganti nama (instan), jadi tidak perlu menghitung ukuran dulu. */
+    private fun sameVolume(a: String, b: String): Boolean {
+        val root = { p: String -> vols.map { it.path }.firstOrNull { p == it || p.startsWith("$it/") } ?: "/" }
+        return root(a) == root(b)
+    }
+
     fun paste(t: Tab) {
         val c = clip ?: return
         val dst = t.path ?: return
-        op(if (c.move) "Memindahkan ${c.items.size} item" else "Menyalin ${c.items.size} item", after = { clip = null }) {
-            c.items.forEach { Fs.transfer(it.path, dst, c.move) }
+        val paths = c.items.map { it.path }
+        clip = null
+        val instant = c.move && paths.all { sameVolume(it, dst) }
+        task(if (c.move) TaskKind.MOVE else TaskKind.COPY, paths, Fs.label(dst), measure = { if (instant) 0 else Fs.totalBytes(paths) }) { tk ->
+            paths.forEach { Fs.transfer(it, dst, c.move, tk) }
         }
     }
 
@@ -463,7 +496,9 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val what = if (items.size == 1) "“${items[0].name}”" else "${items.size} item"
         dialog = Dlg.Confirm("Hapus permanen $what?", "Tindakan ini tidak bisa dibatalkan. File tidak masuk ke Sampah.", "Hapus") {
             t.selected.clear()
-            op("Menghapus $what") { items.forEach { Fs.delete(it.path); trashIndex.edit().remove(it.path).apply() } }
+            task(TaskKind.DELETE, items.map { it.path }, null, measure = { 0 }) { tk ->
+                items.forEach { Fs.delete(it.path, tk); trashIndex.edit().remove(it.path).apply() }
+            }
         }
     }
 
@@ -475,17 +510,18 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val items = t.selected.values.toList()
         if (items.isEmpty()) return
         t.selected.clear()
-        op("Memindah ${items.size} item ke Sampah", after = { toast("${items.size} item dipindah ke Sampah") }) {
-            items.forEach { f -> trashIndex.edit().putString(Fs.toTrash(f.path), Fs.parent(f.path)).apply() }
+        val paths = items.map { it.path }
+        task(TaskKind.TRASH, paths, "Sampah", measure = { if (paths.all { sameVolume(it, Fs.trash) }) 0 else Fs.totalBytes(paths) }) { tk ->
+            items.forEach { f -> trashIndex.edit().putString(Fs.toTrash(f.path, tk), Fs.parent(f.path)).apply() }
         }
     }
 
     fun restore(t: Tab) {
         val items = t.selected.values.toList()
         t.selected.clear()
-        op("Memulihkan ${items.size} item") {
+        task(TaskKind.RESTORE, items.map { it.path }, "lokasi asal", measure = { 0 }) { tk ->
             items.forEach { f ->
-                Fs.transfer(f.path, trashIndex.getString(f.path, null) ?: Fs.home, move = true)
+                Fs.transfer(f.path, trashIndex.getString(f.path, null) ?: Fs.home, move = true, tk = tk)
                 trashIndex.edit().remove(f.path).apply()
             }
         }
@@ -493,7 +529,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     fun askEmptyTrash() {
         dialog = Dlg.Confirm("Kosongkan Sampah?", "Semua isi Sampah dihapus permanen.", "Kosongkan") {
-            op("Mengosongkan Sampah") { Fs.delete(Fs.trash); trashIndex.edit().clear().apply() }
+            task(TaskKind.DELETE, listOf(Fs.trash), null, measure = { 0 }) { tk -> Fs.delete(Fs.trash, tk); trashIndex.edit().clear().apply() }
         }
     }
 
@@ -517,13 +553,15 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val dir = t.path ?: items.firstOrNull()?.path?.let(Fs::parent) ?: return
         val name = if (items.size == 1) items[0].name.substringBeforeLast('.').ifEmpty { items[0].name } else "Arsip"
         t.selected.clear()
-        op("Mengompres ${items.size} item") { Fs.zip(items.map { it.path }, Fs.unique(File(dir, "$name.zip"))) }
+        val paths = items.map { it.path }
+        task(TaskKind.ZIP, paths, "$name.zip") { tk -> Fs.zip(paths, Fs.unique(File(dir, "$name.zip")), tk) }
     }
 
     fun unzip(t: Tab) {
         val f = t.selected.values.singleOrNull() ?: return
         t.selected.clear()
-        op("Mengekstrak ${f.name}") { Fs.unzip(File(f.path), Fs.unique(File(File(f.path).parentFile, f.name.substringBeforeLast('.')))) }
+        val dest = Fs.unique(File(File(f.path).parentFile, f.name.substringBeforeLast('.')))
+        task(TaskKind.UNZIP, listOf(f.path), dest.name, measure = { File(f.path).length() }) { tk -> Fs.unzip(File(f.path), dest, tk) }
     }
 
     fun saveText(f: FItem, text: String, done: () -> Unit) = op("Menyimpan", after = done) { Fs.writeText(act, f.path, text) }

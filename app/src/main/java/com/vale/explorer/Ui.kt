@@ -121,7 +121,28 @@ fun ExplorerApp(s: AppState) {
             exit = slideOutVertically(navSpring) { it / 8 } + fadeOut(tween(140)),
         ) { last.value?.let { TextViewer(s, it) } }
 
+        // Penampil bawaan: foto, video/audio, PDF. Masuk dari bawah, keluar ke bawah.
+        val med = s.openMedia
+        val lastMed = remember { mutableStateOf<MediaOpen?>(null) }
+        if (med != null) lastMed.value = med
+        AnimatedVisibility(
+            med != null,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f),
+            exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.96f),
+        ) {
+            lastMed.value?.let { m -> if (m.kind == Kind.IMAGE) PhotoViewer(s, m) else MediaPlayerScreen(s, m) }
+        }
+        val pdf = s.pdf
+        val lastPdf = remember { mutableStateOf<FItem?>(null) }
+        if (pdf != null) lastPdf.value = pdf
+        AnimatedVisibility(
+            pdf != null,
+            enter = slideInVertically(navSpring) { it / 8 } + fadeIn(tween(180)),
+            exit = slideOutVertically(navSpring) { it / 8 } + fadeOut(tween(140)),
+        ) { lastPdf.value?.let { PdfViewer(s, it) } }
+
         Dialogs(s)
+        TaskLayer()
 
         AnimatedVisibility(
             s.busy != null,

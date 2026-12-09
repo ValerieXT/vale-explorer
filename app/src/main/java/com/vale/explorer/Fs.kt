@@ -193,33 +193,80 @@ object Fs {
         if (!f.renameTo(t)) throw FsException("Gagal mengganti nama")
     }
 
-    fun delete(path: String) {
-        if (viaRoot) return sh("rm -rf ${q(path)}")
-        val f = File(path)
-        if (!f.deleteRecursively()) throw FsException("Gagal menghapus ${f.name}")
+    /** Laporan progres dari operasi panjang. check() melempar CancellationException kalau tugas dibatalkan. */
+    interface Ticker {
+        fun file(name: String)
+        fun bytes(n: Long)
+        fun item()
+        fun check()
     }
 
-    /** Salin atau pindah ke folder tujuan. Nama bentrok jadi "nama (1).ext". */
-    /** Mengembalikan path hasil di folder tujuan. */
-    fun transfer(src: String, dstDir: String, move: Boolean): String {
+    /** Total byte untuk progres; 0 kalau tidak bisa dihitung (jalur shell), progres jadi per item. */
+    fun totalBytes(paths: List<String>): Long =
+        if (viaRoot) 0 else paths.sumOf { p -> File(p).walkTopDown().onFail { _, _ -> }.filter { it.isFile }.sumOf { it.length() } }
+
+    fun delete(path: String, tk: Ticker? = null) {
+        val f = File(path)
+        tk?.file(f.name)
+        if (viaRoot) sh("rm -rf ${q(path)}")
+        else {
+            // Hapus dari dalam ke luar supaya bisa dibatalkan di tengah folder besar.
+            f.walkBottomUp().forEach { tk?.check(); it.delete() }
+            if (f.exists()) throw FsException("Gagal menghapus ${f.name}")
+        }
+        tk?.item()
+    }
+
+    /** Salin atau pindah ke folder tujuan. Nama bentrok jadi "nama (1).ext". Mengembalikan path hasil. */
+    fun transfer(src: String, dstDir: String, move: Boolean, tk: Ticker? = null): String {
         val s = File(src)
         if (dstDir == s.path || dstDir.startsWith(s.path + "/"))
             throw FsException("Tidak bisa memasukkan folder ke dalam dirinya sendiri")
-        if (move && s.parent == dstDir) return s.path
+        tk?.file(s.name)
+        if (move && s.parent == dstDir) return s.path.also { tk?.item() }
         val t = unique(File(dstDir, s.name))
-        if (viaRoot) { sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}"); return t.path }
-        if (move && s.renameTo(t)) return t.path
-        if (!s.copyRecursively(t, overwrite = false)) throw FsException("Gagal menyalin ${s.name}")
+        if (viaRoot) { sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}"); tk?.item(); return t.path }
+        if (move && s.renameTo(t)) {
+            // Pindah di volume yang sama: instan, hitung byte-nya sebagai selesai.
+            tk?.bytes(s.walkTopDown().filter { it.isFile }.sumOf { it.length() }.coerceAtLeast(0))
+            tk?.item(); return t.path
+        }
+        try { copyTree(s, t, tk) }
+        catch (e: Throwable) { t.deleteRecursively(); throw e } // jangan tinggalkan salinan setengah jadi
         if (move && !s.deleteRecursively()) throw FsException("${s.name} tersalin, tapi file asal gagal dihapus")
+        tk?.item()
         return t.path
+    }
+
+    private fun copyTree(s: File, t: File, tk: Ticker?) {
+        tk?.check()
+        if (s.isDirectory) {
+            if (!t.mkdirs() && !t.isDirectory) throw FsException("Tidak bisa membuat folder ${t.name}")
+            s.listFiles()?.forEach { copyTree(it, File(t, it.name), tk) }
+            return
+        }
+        tk?.file(s.name)
+        s.inputStream().use { inp ->
+            t.outputStream().use { out ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    tk?.check()
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    tk?.bytes(n.toLong())
+                }
+            }
+        }
+        t.setLastModified(s.lastModified())
     }
 
     /** Sampah: folder tersembunyi di penyimpanan internal. Dipindah, bukan disalin, jadi cepat untuk file besar. */
     val trash: String get() = "$home/.ValeTrash"
 
-    fun toTrash(path: String): String {
+    fun toTrash(path: String, tk: Ticker? = null): String {
         if (!File(trash).exists()) { if (viaRoot) sh("mkdir -p ${q(trash)}") else File(trash).mkdirs() }
-        return transfer(path, trash, move = true)
+        return transfer(path, trash, move = true, tk = tk)
     }
 
     fun unique(f: File): File {
@@ -234,38 +281,61 @@ object Fs {
         }
     }
 
-    fun zip(paths: List<String>, out: File) {
-        ZipOutputStream(out.outputStream().buffered()).use { zos ->
-            for (p in paths) {
-                val base = File(p)
-                base.walkTopDown().forEach { f ->
-                    val rel = base.name + f.path.removePrefix(base.path)
-                    if (f.isDirectory) {
-                        zos.putNextEntry(ZipEntry("$rel/")); zos.closeEntry()
-                    } else {
-                        zos.putNextEntry(ZipEntry(rel).apply { time = f.lastModified() })
-                        f.inputStream().use { it.copyTo(zos) }
-                        zos.closeEntry()
+    fun zip(paths: List<String>, out: File, tk: Ticker? = null) {
+        try {
+            ZipOutputStream(out.outputStream().buffered()).use { zos ->
+                for (p in paths) {
+                    val base = File(p)
+                    base.walkTopDown().forEach { f ->
+                        tk?.check()
+                        val rel = base.name + f.path.removePrefix(base.path)
+                        if (f.isDirectory) {
+                            zos.putNextEntry(ZipEntry("$rel/")); zos.closeEntry()
+                        } else {
+                            tk?.file(f.name)
+                            zos.putNextEntry(ZipEntry(rel).apply { time = f.lastModified() })
+                            f.inputStream().use { inp ->
+                                val buf = ByteArray(128 * 1024)
+                                while (true) { tk?.check(); val n = inp.read(buf); if (n < 0) break; zos.write(buf, 0, n); tk?.bytes(n.toLong()) }
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                    tk?.item()
+                }
+            }
+        } catch (e: Throwable) { out.delete(); throw e }
+    }
+
+    /** Progres ekstrak dihitung dari byte arsip yang sudah dibaca (ukuran isi asli tidak selalu diketahui). */
+    fun unzip(zip: File, dest: File, tk: Ticker? = null) {
+        dest.mkdirs()
+        val root = dest.canonicalPath + File.separator
+        val counting = object : java.io.FilterInputStream(zip.inputStream()) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) tk?.bytes(it.toLong()) }
+        }
+        try {
+            ZipInputStream(counting.buffered()).use { zis ->
+                while (true) {
+                    tk?.check()
+                    val e = zis.nextEntry ?: break
+                    val t = File(dest, e.name)
+                    // Lindungi dari "zip slip": entri ../../ tidak boleh keluar dari folder tujuan.
+                    if (!t.canonicalPath.startsWith(root)) throw FsException("Arsip berisi path berbahaya, dibatalkan")
+                    if (e.isDirectory) t.mkdirs() else {
+                        tk?.file(t.name)
+                        t.parentFile?.mkdirs()
+                        t.outputStream().use { out ->
+                            val buf = ByteArray(128 * 1024)
+                            while (true) { tk?.check(); val n = zis.read(buf); if (n < 0) break; out.write(buf, 0, n) }
+                        }
                     }
                 }
             }
-        }
-    }
-
-    fun unzip(zip: File, dest: File) {
-        dest.mkdirs()
-        val root = dest.canonicalPath + File.separator
-        ZipInputStream(zip.inputStream().buffered()).use { zis ->
-            while (true) {
-                val e = zis.nextEntry ?: break
-                val t = File(dest, e.name)
-                // Lindungi dari "zip slip": entri ../../ tidak boleh keluar dari folder tujuan.
-                if (!t.canonicalPath.startsWith(root)) throw FsException("Arsip berisi path berbahaya, dibatalkan")
-                if (e.isDirectory) t.mkdirs() else {
-                    t.parentFile?.mkdirs()
-                    t.outputStream().use { zis.copyTo(it) }
-                }
-            }
+            tk?.item()
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) dest.deleteRecursively()
+            throw e
         }
     }
 
