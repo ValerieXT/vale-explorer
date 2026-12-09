@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,12 +125,18 @@ fun Home(s: AppState, t: Tab) {
                 }
                 Hairline()
                 SwitchRow("Tampilkan file tersembunyi", "File dan folder yang namanya diawali titik", s.showHidden) { s.toggleHidden() }
+                val adbSt by LocalAdb.state.collectAsState()
                 SwitchRow(
-                    "Mode ADB (Shizuku)",
-                    if (s.adbMode) "Aktif. Android/data dan Android/obb terbuka tanpa root"
-                    else "Buka Android/data tanpa root, seperti iADB. Butuh aplikasi Shizuku",
+                    "Mode ADB",
+                    when {
+                        s.adbMode && adbSt == LocalAdb.St.Connected -> "Aktif lewat ADB bawaan. Android/data dan Android/obb terbuka"
+                        s.adbMode && Adb.shizukuGranted() -> "Aktif lewat Shizuku. Android/data dan Android/obb terbuka"
+                        s.adbMode -> "Terputus. Nyalakan Wireless debugging, lalu buka Vale Explorer lagi"
+                        else -> "Buka Android/data tanpa root lewat Wireless debugging, seperti iADB"
+                    },
                     s.adbMode,
                 ) { s.setAdb(it) }
+                NavRow(Icons.Rounded.Cable, "Pemasangan ADB", if (LocalAdb.paired(s.ctx)) "Sudah dipasangkan" else "Belum dipasangkan") { s.adbSetupOpen = true }
                 SwitchRow(
                     "Mode root",
                     when {

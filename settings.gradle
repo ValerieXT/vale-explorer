@@ -10,6 +10,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Hanya untuk spake2-java (dipakai Kadb untuk pairing Wireless debugging).
+        maven {
+            url "https://jitpack.io"
+            content { includeGroup "com.github.Flyfish233" }
+        }
     }
 }
 rootProject.name = "ValeExplorer"

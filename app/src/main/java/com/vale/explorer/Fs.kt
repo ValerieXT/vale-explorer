@@ -73,7 +73,7 @@ object Fs {
         throw FsException(
             when (priv) {
                 Priv.ROOT -> "Izin root ditolak. Buka Magisk/KernelSU dan izinkan Vale Explorer"
-                Priv.ADB -> "Shizuku belum berjalan atau izinnya dicabut. Buka Shizuku, mulai lewat Wireless debugging"
+                Priv.ADB -> "Mode ADB belum tersambung. Nyalakan Wireless debugging, lalu buka Mode ADB di Beranda"
                 Priv.NONE -> "Folder ini terkunci oleh Android. Aktifkan Mode ADB (Shizuku) atau Mode root di Beranda"
             }
         )

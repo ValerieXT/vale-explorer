@@ -5,7 +5,7 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import kotlin.concurrent.thread
 
-/** Jalur akses lanjutan: ROOT lewat su, ADB lewat Shizuku (hak user shell, cukup untuk Android/data tanpa root). */
+/** Jalur akses lanjutan: ROOT lewat su, ADB lewat ADB bawaan atau Shizuku (hak user shell, cukup untuk Android/data tanpa root). */
 enum class Priv { NONE, ROOT, ADB }
 
 object Root {
@@ -26,7 +26,7 @@ object Root {
 
     /** Jalankan perintah sesuai mode akses yang aktif. */
     fun exec(cmd: String): Res = when (Fs.priv) {
-        Priv.ADB -> shell { Adb.process(cmd) }
+        Priv.ADB -> if (LocalAdb.connected) LocalAdb.exec(cmd) else shell { Adb.process(cmd) }
         else -> shell { ProcessBuilder("su", "-c", cmd).start() }
     }
 
@@ -50,8 +50,11 @@ object Root {
 object Adb {
     const val REQ = 4711
 
-    fun running(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
-    fun granted(): Boolean = running() && runCatching {
+    /** Mode ADB siap: ADB bawaan tersambung, atau Shizuku berjalan dan sudah diizinkan. */
+    fun granted(): Boolean = LocalAdb.connected || shizukuGranted()
+
+    fun shizukuRunning(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+    fun shizukuGranted(): Boolean = shizukuRunning() && runCatching {
         !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 

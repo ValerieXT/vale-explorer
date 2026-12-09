@@ -106,6 +106,11 @@ fun ExplorerApp(s: AppState) {
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AboutScreen(s) }
+        AnimatedVisibility(
+            s.adbSetupOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { AdbSetupScreen(s) }
 
         val v = s.viewer
         val last = remember { mutableStateOf<FItem?>(null) }

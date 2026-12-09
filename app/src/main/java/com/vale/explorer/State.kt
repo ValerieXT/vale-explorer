@@ -97,6 +97,10 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var theme by mutableStateOf(runCatching { Theme.valueOf(prefs.getString("theme", "AUTO")!!) }.getOrDefault(Theme.AUTO)); private set
     var fabOpen by mutableStateOf(false)
     var sortOpen by mutableStateOf(false)
+    val ctx: Context get() = act
+    var adbSetupOpen by mutableStateOf(false)
+    /** Pengguna sedang memasangkan; begitu tersambung, Mode ADB langsung aktif. */
+    private var pairing = false
     private val trashIndex = act.getSharedPreferences("trash", Context.MODE_PRIVATE)
 
     var hasAccess by mutableStateOf(hasAllFiles()); private set
@@ -143,6 +147,9 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
                 }
             }
         }
+        // Pemasangan selesai (dari notifikasi): aktifkan Mode ADB dan tutup layar pemasangan.
+        scope.launch { LocalAdb.state.collect { if (it == LocalAdb.St.Connected && LocalAdb.connected && pairing) { pairing = false; enableAdb() } } }
+        reconnectAdb()
         loadHome()
         startPath?.let { load(tab, it) }
         if (autoUpd) checkUpdate(silent = true)
@@ -170,6 +177,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         if (!had && hasAccess) loadHome()
         tabs.forEach { t -> t.path?.let { load(t, it, quiet = true) } }
         if (upd == Upd.Perm && Updater.canInstall(act)) install()
+        reconnectAdb()
     }
 
     // ---------- pengaturan ----------
@@ -200,11 +208,52 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         }
     }
 
-    /** Mode ADB lewat Shizuku: membuka Android/data dan Android/obb tanpa root, sama seperti iADB. */
+
+    /** Mode ADB: ADB bawaan dulu (tanpa aplikasi lain); kalau belum dipasangkan, buka layar pemasangan. */
     fun setAdb(on: Boolean) {
         if (!on) { if (adbMode) applyPriv(Priv.NONE); return }
+        scope.launch {
+            if (LocalAdb.supported && LocalAdb.paired(act)) {
+                busy = "Menyambung ADB"
+                val ok = LocalAdb.connect(act)
+                busy = null
+                if (ok) return@launch enableAdb()
+            }
+            if (Adb.shizukuGranted()) enableAdb() else adbSetupOpen = true
+        }
+    }
+
+    /** Mulai pemasangan: izin notifikasi (kode diketik di notifikasi), layanan pencari, lalu buka Opsi pengembang. */
+    fun startPairing() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(act, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+            toast("Izinkan notifikasi, lalu tekan Mulai pemasangan lagi")
+            return
+        }
+        pairing = true
+        PairService.start(act)
+        openDevOptions()
+    }
+
+    fun openDevOptions() {
+        runCatching { act.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            .onFailure {
+                toast("Aktifkan Opsi pengembang: ketuk Nomor versi 7 kali")
+                runCatching { act.startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }
+            }
+    }
+
+    /** Untuk layar terbagi: port dan kode diketik langsung di aplikasi. */
+    fun manualPair(port: Int, code: String) = scope.launch { pairing = true; LocalAdb.pair(act, "127.0.0.1", port, code) }
+
+    fun forgetAdb() { LocalAdb.forget(act); if (adbMode && !Adb.shizukuGranted()) applyPriv(Priv.NONE) }
+
+    /** Cadangan: Shizuku, untuk yang sudah memakainya. */
+    fun useShizuku() {
         when {
-            !Adb.running() -> dialog = Dlg.Confirm(
+            !Adb.shizukuRunning() -> dialog = Dlg.Confirm(
                 "Shizuku belum berjalan",
                 "Mode ADB memakai aplikasi Shizuku. Pasang Shizuku, buka, lalu tekan Mulai lewat Wireless debugging. Setelah itu aktifkan lagi Mode ADB di sini.",
                 "Buka Shizuku",
@@ -213,12 +262,18 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
                 if (launch != null) act.startActivity(launch)
                 else openUrl("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api")
             }
-            Adb.granted() -> enableAdb()
+            Adb.shizukuGranted() -> enableAdb()
             else -> runCatching { rikka.shizuku.Shizuku.requestPermission(Adb.REQ) }.onFailure { toast("Versi Shizuku terlalu lama") }
         }
     }
 
-    private fun enableAdb() { applyPriv(Priv.ADB); toast("Mode ADB aktif") }
+    private fun enableAdb() { adbSetupOpen = false; if (!adbMode) { applyPriv(Priv.ADB); toast("Mode ADB aktif") } }
+
+    /** Wireless debugging mati sendiri setelah HP restart; sambung ulang diam-diam kalau sudah pernah dipasangkan. */
+    private fun reconnectAdb() {
+        if (!adbMode || LocalAdb.connected || !LocalAdb.supported || !LocalAdb.paired(act)) return
+        scope.launch { if (LocalAdb.connect(act)) tabs.forEach { t -> t.listings.clear(); t.path?.let { load(t, it, quiet = true) } } }
+    }
 
     // ---------- tab ----------
 
