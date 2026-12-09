@@ -1,0 +1,345 @@
+package com.vale.explorer
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ThumbnailUtils
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.MediaStore
+import android.util.LruCache
+import android.util.Size
+import com.vale.explorer.Root.q
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+data class FItem(
+    val name: String,
+    val path: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modified: Long,
+    val perms: String = "",
+) {
+    val ext: String get() = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
+    val hidden: Boolean get() = name.startsWith(".")
+    val kind: Kind get() = if (isDir) Kind.DIR else Fs.kindOf(ext)
+}
+
+enum class Kind { DIR, IMAGE, VIDEO, AUDIO, ARCHIVE, APK, PDF, TEXT, CODE, OTHER }
+enum class SortBy(val label: String) { NAME("Nama"), SIZE("Ukuran"), DATE("Tanggal"), TYPE("Jenis") }
+
+data class Vol(val name: String, val short: String, val path: String, val total: Long, val free: Long)
+
+class FsException(msg: String) : Exception(msg)
+
+object Fs {
+    /** Mode root aktif dan izin su sudah diberikan: semua operasi lewat shell root. */
+    @Volatile var rootMode = false
+    val viaRoot get() = rootMode && Root.grant()
+
+    val home: String = Environment.getExternalStorageDirectory().path
+
+    fun join(dir: String, name: String) = if (dir == "/") "/$name" else "$dir/$name"
+    fun parent(path: String): String? = if (path == "/") null else path.substringBeforeLast('/').ifEmpty { "/" }
+
+    // ---------- membaca ----------
+
+    /** Isi folder, plus apakah dibaca lewat root. Java dulu; root kalau Java ditolak atau kosong (Android/data di 11+). */
+    fun list(path: String): Pair<List<FItem>, Boolean> {
+        val f = File(path)
+        val arr = f.listFiles()
+        if (arr != null && (arr.isNotEmpty() || !rootMode)) return arr.map { it.toItem() } to false
+        if (viaRoot) return rootList(path) to true
+        if (arr != null) return emptyList<FItem>() to false
+        throw FsException(
+            if (rootMode) "Izin root ditolak. Buka Magisk/KernelSU dan izinkan Vale Explorer"
+            else "Folder ini terkunci. Aktifkan Mode root di Beranda untuk membukanya"
+        )
+    }
+
+    private const val STAT = "stat -L -c '%F|%s|%Y|%A|%n'"
+
+    private fun rootList(path: String): List<FItem> {
+        val r = Root.exec("cd ${q(path)} && find . -mindepth 1 -maxdepth 1 -exec $STAT {} + 2>/dev/null")
+        if (!r.ok && r.out.isBlank() && r.err.isNotBlank()) throw FsException(r.err)
+        return parseStat(r.out) { n -> join(path, n.removePrefix("./")) }
+    }
+
+    private fun parseStat(out: String, toPath: (String) -> String): List<FItem> =
+        out.lineSequence().mapNotNull { line ->
+            val p = line.split('|', limit = 5)
+            if (p.size < 5) return@mapNotNull null
+            val full = toPath(p[4])
+            FItem(
+                name = full.substringAfterLast('/'),
+                path = full,
+                isDir = p[0] == "directory",
+                size = p[1].toLongOrNull() ?: 0,
+                modified = (p[2].toLongOrNull() ?: 0) * 1000,
+                perms = p[3],
+            )
+        }.toList()
+
+    fun File.toItem() = FItem(
+        name = name,
+        path = absolutePath,
+        isDir = isDirectory,
+        size = if (isDirectory) 0 else length(),
+        modified = lastModified(),
+        perms = (if (isDirectory) "d" else "-") + (if (canRead()) "r" else "-") + (if (canWrite()) "w" else "-") +
+            (if (canExecute()) "x" else "-"),
+    )
+
+    fun search(dir: String, query: String, limit: Int = 500): List<FItem> {
+        if (viaRoot) {
+            val r = Root.exec("find ${q(dir)} -iname ${q("*$query*")} -exec $STAT {} + 2>/dev/null | head -n $limit")
+            return parseStat(r.out) { it }.filter { it.path != dir }
+        }
+        return File(dir).walkTopDown().maxDepth(16).onFail { _, _ -> }
+            .filter { it.path != dir && it.name.contains(query, ignoreCase = true) }
+            .take(limit).map { it.toItem() }.toList()
+    }
+
+    fun sizeOf(path: String): Long {
+        if (viaRoot) return (Root.exec("du -sk ${q(path)}").out.substringBefore('\t').trim().toLongOrNull() ?: 0) * 1024
+        return File(path).walkTopDown().onFail { _, _ -> }.filter { it.isFile }.sumOf { it.length() }
+    }
+
+    const val TEXT_LIMIT = 512 * 1024
+
+    /** Teks file (maks 512 KB) dan apakah terpotong. */
+    fun readText(path: String): Pair<String, Boolean> {
+        val f = File(path)
+        if (f.canRead()) {
+            val len = f.length()
+            val bytes = f.inputStream().use { it.readNBytesCompat(TEXT_LIMIT) }
+            return String(bytes) to (len > TEXT_LIMIT)
+        }
+        if (!viaRoot) throw FsException("File ini butuh akses root")
+        val r = Root.exec("head -c $TEXT_LIMIT ${q(path)}")
+        if (!r.ok) throw FsException(r.err.ifBlank { "Gagal membaca file" })
+        val total = Root.exec("stat -c %s ${q(path)}").out.trim().toLongOrNull() ?: 0
+        return r.out to (total > TEXT_LIMIT)
+    }
+
+    fun writeText(ctx: Context, path: String, text: String) {
+        if (viaRoot) {
+            // cat > target mempertahankan pemilik dan izin file aslinya.
+            val tmp = File(ctx.cacheDir, "edit.tmp").apply { writeText(text) }
+            sh("cat ${q(tmp.path)} > ${q(path)}")
+            tmp.delete()
+        } else File(path).writeText(text)
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(n: Int): ByteArray {
+        val buf = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val r = read(buf, got, n - got)
+            if (r < 0) break
+            got += r
+        }
+        return buf.copyOf(got)
+    }
+
+    // ---------- mengubah ----------
+
+    private fun sh(cmd: String) {
+        val r = Root.exec(cmd)
+        if (!r.ok) throw FsException(r.err.ifBlank { "Perintah root gagal" })
+    }
+
+    fun mkdir(dir: String, name: String) {
+        val t = File(dir, name)
+        if (viaRoot) return sh("mkdir -p ${q(t.path)}")
+        if (t.exists()) throw FsException("Nama sudah dipakai")
+        if (!t.mkdirs()) throw FsException("Tidak bisa membuat folder di sini")
+    }
+
+    fun newFile(dir: String, name: String) {
+        val t = File(dir, name)
+        if (viaRoot) return sh("touch ${q(t.path)}")
+        if (t.exists()) throw FsException("Nama sudah dipakai")
+        if (!runCatching { t.createNewFile() }.getOrDefault(false)) throw FsException("Tidak bisa membuat file di sini")
+    }
+
+    fun rename(path: String, newName: String) {
+        val f = File(path)
+        val t = File(f.parentFile, newName)
+        if (t.exists()) throw FsException("Nama sudah dipakai")
+        if (viaRoot) return sh("mv -n ${q(f.path)} ${q(t.path)}")
+        if (!f.renameTo(t)) throw FsException("Gagal mengganti nama")
+    }
+
+    fun delete(path: String) {
+        if (viaRoot) return sh("rm -rf ${q(path)}")
+        val f = File(path)
+        if (!f.deleteRecursively()) throw FsException("Gagal menghapus ${f.name}")
+    }
+
+    /** Salin atau pindah ke folder tujuan. Nama bentrok jadi "nama (1).ext". */
+    fun transfer(src: String, dstDir: String, move: Boolean) {
+        val s = File(src)
+        if (dstDir == s.path || dstDir.startsWith(s.path + "/"))
+            throw FsException("Tidak bisa memasukkan folder ke dalam dirinya sendiri")
+        if (move && s.parent == dstDir) return
+        val t = unique(File(dstDir, s.name))
+        if (viaRoot) return sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}")
+        if (move && s.renameTo(t)) return
+        if (!s.copyRecursively(t, overwrite = false)) throw FsException("Gagal menyalin ${s.name}")
+        if (move && !s.deleteRecursively()) throw FsException("${s.name} tersalin, tapi file asal gagal dihapus")
+    }
+
+    fun unique(f: File): File {
+        if (!f.exists()) return f
+        val base = if (f.isDirectory) f.name else f.nameWithoutExtension
+        val ext = if (f.isDirectory || f.extension.isEmpty()) "" else "." + f.extension
+        var i = 1
+        while (true) {
+            val c = File(f.parentFile, "$base ($i)$ext")
+            if (!c.exists()) return c
+            i++
+        }
+    }
+
+    fun zip(paths: List<String>, out: File) {
+        ZipOutputStream(out.outputStream().buffered()).use { zos ->
+            for (p in paths) {
+                val base = File(p)
+                base.walkTopDown().forEach { f ->
+                    val rel = base.name + f.path.removePrefix(base.path)
+                    if (f.isDirectory) {
+                        zos.putNextEntry(ZipEntry("$rel/")); zos.closeEntry()
+                    } else {
+                        zos.putNextEntry(ZipEntry(rel).apply { time = f.lastModified() })
+                        f.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            }
+        }
+    }
+
+    fun unzip(zip: File, dest: File) {
+        dest.mkdirs()
+        val root = dest.canonicalPath + File.separator
+        ZipInputStream(zip.inputStream().buffered()).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                val t = File(dest, e.name)
+                // Lindungi dari "zip slip": entri ../../ tidak boleh keluar dari folder tujuan.
+                if (!t.canonicalPath.startsWith(root)) throw FsException("Arsip berisi path berbahaya, dibatalkan")
+                if (e.isDirectory) t.mkdirs() else {
+                    t.parentFile?.mkdirs()
+                    t.outputStream().use { zis.copyTo(it) }
+                }
+            }
+        }
+    }
+
+    /** File yang tidak bisa dibaca aplikasi lain (milik root) disalin dulu ke cache agar bisa dibuka/dibagikan. */
+    fun readable(ctx: Context, item: FItem): File {
+        val f = File(item.path)
+        if (f.canRead()) return f
+        if (!viaRoot) throw FsException("File ini butuh akses root")
+        val dir = File(ctx.cacheDir, "open").apply { mkdirs() }
+        val t = File(dir, item.name)
+        sh("cp ${q(item.path)} ${q(t.path)} && chmod 644 ${q(t.path)} && chown ${android.os.Process.myUid()} ${q(t.path)}")
+        return t
+    }
+
+    // ---------- penyimpanan ----------
+
+    fun volumes(ctx: Context): List<Vol> =
+        ctx.getExternalFilesDirs(null).filterNotNull().mapIndexedNotNull { i, f ->
+            val p = f.path.substringBefore("/Android/data")
+            runCatching {
+                val st = StatFs(p)
+                if (i == 0) Vol("Penyimpanan internal", "Internal", p, st.totalBytes, st.availableBytes)
+                else Vol(if (i == 1) "Kartu SD" else "Penyimpanan ${i + 1}", "SD", p, st.totalBytes, st.availableBytes)
+            }.getOrNull()
+        }
+
+    /** Total ukuran foto, video, audio dari MediaStore: cepat, tanpa memindai seluruh penyimpanan. */
+    fun mediaSizes(ctx: Context): LongArray {
+        val out = LongArray(3)
+        runCatching {
+            ctx.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.Files.FileColumns.SIZE),
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (1,2,3)", null, null,
+            )?.use { c ->
+                while (c.moveToNext()) when (c.getInt(0)) {
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> out[0] += c.getLong(1)
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> out[1] += c.getLong(1)
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> out[2] += c.getLong(1)
+                }
+            }
+        }
+        return out
+    }
+
+    // ---------- format ----------
+
+    private val textExt = setOf("txt", "log", "md", "csv", "ini", "conf", "cfg", "prop", "rc", "properties", "srt", "nfo", "list")
+    private val codeExt = setOf("xml", "json", "sh", "kt", "java", "js", "ts", "html", "htm", "css", "py", "c", "cpp", "h", "yml", "yaml", "gradle", "sql", "toml", "smali")
+
+    fun kindOf(ext: String): Kind = when (ext) {
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif" -> Kind.IMAGE
+        "mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v", "ts" -> Kind.VIDEO
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "amr" -> Kind.AUDIO
+        "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "obb" -> Kind.ARCHIVE
+        "apk", "apks", "xapk" -> Kind.APK
+        "pdf" -> Kind.PDF
+        in textExt -> Kind.TEXT
+        in codeExt -> Kind.CODE
+        else -> Kind.OTHER
+    }
+
+    fun isTextLike(f: FItem) = f.kind == Kind.TEXT || f.kind == Kind.CODE || (f.ext.isEmpty() && f.size < 256 * 1024)
+
+    fun size(b: Long): String {
+        if (b < 1024) return "$b B"
+        val u = arrayOf("KB", "MB", "GB", "TB")
+        var v = b / 1024.0
+        var i = 0
+        while (v >= 1024 && i < u.lastIndex) { v /= 1024; i++ }
+        return String.format(Locale("id"), if (v >= 100) "%.0f %s" else "%.1f %s", v, u[i])
+    }
+
+    private val dateFmt = SimpleDateFormat("d MMM yyyy HH.mm", Locale("id"))
+    fun date(ms: Long): String = if (ms <= 0) "-" else synchronized(dateFmt) { dateFmt.format(Date(ms)) }
+}
+
+/** Thumbnail foto/video, disimpan di memori (maks 160 gambar kecil). */
+object Thumbs {
+    private val cache = LruCache<String, Bitmap>(160)
+    fun peek(path: String): Bitmap? = cache.get(path)
+
+    fun load(f: FItem): Bitmap? = cache.get(f.path) ?: runCatching {
+        val file = File(f.path)
+        if (!file.canRead()) return null
+        val sz = Size(144, 144)
+        val b = if (Build.VERSION.SDK_INT >= 29) {
+            if (f.kind == Kind.VIDEO) ThumbnailUtils.createVideoThumbnail(file, sz, null)
+            else ThumbnailUtils.createImageThumbnail(file, sz, null)
+        } else if (f.kind == Kind.VIDEO) {
+            @Suppress("DEPRECATION")
+            ThumbnailUtils.createVideoThumbnail(file.path, MediaStore.Video.Thumbnails.MINI_KIND)
+        } else {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, o)
+            var s = 1
+            while (o.outWidth / (s * 2) >= 144 && o.outHeight / (s * 2) >= 144) s *= 2
+            BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = s })
+        }
+        b?.also { cache.put(f.path, it) }
+    }.getOrNull()
+}
