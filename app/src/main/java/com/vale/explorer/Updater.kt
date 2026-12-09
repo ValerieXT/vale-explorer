@@ -37,6 +37,14 @@ object Updater {
 
     val events = MutableSharedFlow<Ev>(extraBufferCapacity = 64)
 
+    /** Pesan galat jaringan dalam bahasa pengguna, bukan pesan Java mentah. */
+    fun friendly(e: Exception): String = when (e) {
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.NoRouteToHostException ->
+            "Tidak ada koneksi internet. Periksa jaringan lalu coba lagi."
+        is java.net.SocketTimeoutException -> "Server terlalu lama merespons. Coba lagi."
+        else -> e.message ?: "Terjadi kesalahan."
+    }
+
     private fun open(url: String): HttpURLConnection {
         var u = URL(url)
         repeat(6) {
@@ -110,7 +118,7 @@ object Updater {
             events.tryEmit(Ev.Downloaded)
         } catch (e: Exception) {
             tmp.delete()
-            events.tryEmit(Ev.Error(e.message ?: "Unduhan gagal", download = true))
+            events.tryEmit(Ev.Error(friendly(e), download = true))
         } finally { busy = false }
     }
 

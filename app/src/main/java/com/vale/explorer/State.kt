@@ -74,7 +74,8 @@ class Tab(start: String?) {
 fun Fs.label(p: String) = when (p) {
     "/" -> "Root"
     home -> "Internal"
-    else -> p.substringAfterLast('/')
+    // Akar kartu SD bernama UUID volume (mis. 0000-0000), tidak bermakna bagi pengguna.
+    else -> if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
 }
 
 class AppState(private val act: ComponentActivity, private val scope: CoroutineScope, startPath: String?) {
@@ -411,7 +412,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
                     else -> Upd.Latest
                 }
             } catch (e: Exception) {
-                if (!silent) upd = Upd.Error(e.message ?: "Tidak bisa menghubungi server", false)
+                if (!silent) upd = Upd.Error(Updater.friendly(e), false)
             }
         }
     }
