@@ -82,6 +82,11 @@ fun Fs.label(p: String) = when (p) {
     else -> if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
 }
 
+val homeFolders = listOf(
+    Environment.DIRECTORY_DOWNLOADS, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES,
+    Environment.DIRECTORY_DOCUMENTS, Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_MOVIES,
+)
+
 class AppState(private val act: ComponentActivity, private val scope: CoroutineScope, startPath: String?) {
     private val prefs = act.getSharedPreferences("vale", Context.MODE_PRIVATE)
 
@@ -352,8 +357,13 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         scope.launch {
             vols = withContext(Dispatchers.IO) { Fs.volumes(act) }
             media = withContext(Dispatchers.IO) { Fs.mediaSizes(act) }
+            // Ringkasan isi tiap folder di Beranda; dihitung belakangan karena bisa ribuan file.
+            val paths = homeFolders.map { "${Fs.home}/$it" } + Fs.trash
+            folderStats = withContext(Dispatchers.IO) { paths.associateWith { Fs.summary(it) } }
         }
     }
+
+    var folderStats by mutableStateOf<Map<String, String>>(emptyMap()); private set
 
     fun arrange(items: List<FItem>): List<FItem> {
         val v = if (showHidden) items else items.filterNot { it.hidden }

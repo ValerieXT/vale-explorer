@@ -110,9 +110,9 @@ fun Home(s: AppState, t: Tab) {
                     Triple(Icons.Rounded.Movie, "Film", Environment.DIRECTORY_MOVIES),
                 ).forEach { (icon, label, dir) ->
                     val path = "$home/$dir"
-                    NavRow(icon, label, onLong = { s.newTab(path) }) { s.go(t, path) }
+                    NavRow(icon, label, trailing = s.folderStats[path], onLong = { s.newTab(path) }) { s.go(t, path) }
                 }
-                NavRow(Icons.Rounded.DeleteOutline, "Sampah", last = true, onLong = { s.newTab(Fs.trash) }) { s.go(t, Fs.trash) }
+                NavRow(Icons.Rounded.DeleteOutline, "Sampah", trailing = s.folderStats[Fs.trash], last = true, onLong = { s.newTab(Fs.trash) }) { s.go(t, Fs.trash) }
             }
         }
 

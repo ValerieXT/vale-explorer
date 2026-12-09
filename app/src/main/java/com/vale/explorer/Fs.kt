@@ -122,6 +122,29 @@ object Fs {
             .take(limit).map { it.toItem() }.toList()
     }
 
+    /** Ringkasan isi folder untuk Beranda: "100 Foto, 40 Video", "36 Lagu", "500 Item", atau "Kosong". */
+    fun summary(path: String): String {
+        val root = File(path)
+        if (!root.isDirectory) return "Kosong"
+        var img = 0; var vid = 0; var aud = 0; var all = 0
+        if (path == trash) all = root.listFiles()?.size ?: 0 // Sampah: hitung item teratas saja
+        else root.walkTopDown().maxDepth(8).onEnter { it == root || !it.name.startsWith(".") }.onFail { _, _ -> }
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .forEach {
+                all++
+                when (kindOf(it.extension.lowercase())) { Kind.IMAGE -> img++; Kind.VIDEO -> vid++; Kind.AUDIO -> aud++; else -> Unit }
+            }
+        val n = { v: Int -> String.format(Locale("id"), "%,d", v) }
+        return when {
+            all == 0 -> "Kosong"
+            img + vid > 0 && (img + vid) * 2 >= all -> listOfNotNull(
+                if (img > 0) "${n(img)} Foto" else null, if (vid > 0) "${n(vid)} Video" else null,
+            ).joinToString(", ")
+            aud * 2 >= all && aud > 0 -> "${n(aud)} Lagu"
+            else -> "${n(all)} Item"
+        }
+    }
+
     fun sizeOf(path: String): Long {
         if (viaRoot) return (Root.exec("du -sk ${q(path)}").out.substringBefore('\t').trim().toLongOrNull() ?: 0) * 1024
         return File(path).walkTopDown().onFail { _, _ -> }.filter { it.isFile }.sumOf { it.length() }
