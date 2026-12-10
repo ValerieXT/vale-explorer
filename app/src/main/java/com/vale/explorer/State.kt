@@ -81,18 +81,18 @@ class Tab(start: String?) {
     companion object { private var seq = 0 }
 }
 
-fun Fs.label(p: String) = when (p) {
+fun Fs.label(p: String) = when {
+    Catalog.isCat(p) -> Catalog.dir(p)?.let { labelOf(it) } ?: Catalog.cat(p)?.label ?: "Kategori"
+    else -> labelOf(p)
+}
+
+private fun Fs.labelOf(p: String) = when (p) {
     "/" -> "Root"
     home -> "Internal"
     trash -> "Sampah"
     // Akar kartu SD bernama UUID volume (mis. 0000-0000), tidak bermakna bagi pengguna.
     else -> if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
 }
-
-val homeFolders = listOf(
-    Environment.DIRECTORY_DOWNLOADS, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES,
-    Environment.DIRECTORY_DOCUMENTS, Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_MOVIES,
-)
 
 class AppState(private val act: ComponentActivity, private val scope: CoroutineScope, startPath: String?) {
     private val prefs = act.getSharedPreferences("vale", Context.MODE_PRIVATE)
@@ -332,6 +332,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     /** Tombol kembali di header: naik satu folder; dari akar penyimpanan kembali ke Beranda. */
     fun goParent(t: Tab) {
         val p = t.path ?: return
+        if (Catalog.isCat(p)) return go(t, Catalog.dir(p)?.let { Catalog.path(Catalog.cat(p)!!) }, forward = false)
         val atRoot = p == "/" || vols.any { it.path == p }
         go(t, if (atRoot) null else Fs.parent(p), forward = false)
     }
@@ -355,7 +356,12 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     fun load(t: Tab, p: String, quiet: Boolean = false) {
         if (!quiet) t.refreshing = true
         scope.launch {
-            val l = withContext(Dispatchers.IO) {
+            val l = if (Catalog.isCat(p)) {
+                // Muat ulang (atau setelah operasi file) memindai ulang; pertama kali memakai indeks yang masih segar.
+                val ix = Catalog.get(force = t.listings.containsKey(p))
+                catCounts = Catalog.counts(ix)
+                Listing(Catalog.items(ix, Catalog.cat(p) ?: Cat.IMAGE, Catalog.dir(p)), Priv.NONE, null)
+            } else withContext(Dispatchers.IO) {
                 try { Fs.list(p).let { (items, shell) -> Listing(items, if (shell) Fs.priv else Priv.NONE, null) } }
                 catch (e: Exception) { Listing(emptyList(), Priv.NONE, e.message ?: "Gagal membuka folder") }
             }
@@ -368,13 +374,21 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         scope.launch {
             vols = withContext(Dispatchers.IO) { Fs.volumes(act) }
             media = withContext(Dispatchers.IO) { Fs.mediaSizes(act) }
-            // Ringkasan isi tiap folder di Beranda; dihitung belakangan karena bisa ribuan file.
-            val paths = homeFolders.map { "${Fs.home}/$it" } + Fs.trash
+            // Ringkasan Download dan Sampah, lalu jumlah per kategori dari indeks seluruh penyimpanan.
+            val paths = listOf("${Fs.home}/${Environment.DIRECTORY_DOWNLOADS}", Fs.trash)
             folderStats = withContext(Dispatchers.IO) { paths.associateWith { Fs.summary(it) } }
+            if (hasAccess) catCounts = Catalog.counts(Catalog.get())
         }
     }
 
     var folderStats by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    var catCounts by mutableStateOf<Map<Cat, Int>?>(null); private set
+    var homeGrid by mutableStateOf(prefs.getBoolean("home_grid", false)); private set
+    fun chooseHomeGrid(on: Boolean) { homeGrid = on; prefs.edit().putBoolean("home_grid", on).apply() }
+    var catByFolder by mutableStateOf(false)
+    var settingsOpen by mutableStateOf(false)
+    var cleanerOpen by mutableStateOf(false)
+    var analysisOpen by mutableStateOf(false)
 
     fun arrange(items: List<FItem>): List<FItem> {
         val v = if (showHidden) items else items.filterNot { it.hidden }
@@ -396,7 +410,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         t.query = q
         searchJob?.cancel()
         if (q.isBlank()) { t.results = null; t.searching = false; return }
-        val base = t.path ?: Fs.home
+        val base = t.path?.takeUnless { Catalog.isCat(it) } ?: Fs.home
         searchJob = scope.launch {
             delay(250)
             t.searching = true
@@ -553,7 +567,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     fun paste(t: Tab) {
         val c = clip ?: return
-        val dst = t.path ?: return
+        val dst = t.path?.takeUnless { Catalog.isCat(it) } ?: return
         val paths = c.items.map { it.path }
         clip = null
         val instant = c.move && paths.all { sameVolume(it, dst) }
@@ -614,7 +628,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     }
 
     fun askNew(t: Tab, folder: Boolean) {
-        val dir = t.path ?: return
+        val dir = t.path?.takeUnless { Catalog.isCat(it) } ?: return
         dialog = Dlg.Input(if (folder) "Folder baru" else "File baru", if (folder) "Folder baru" else "catatan.txt", "Buat", selectBase = !folder) { n ->
             op("Membuat $n") { if (folder) Fs.mkdir(dir, n) else Fs.newFile(dir, n) }
         }
@@ -622,7 +636,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     fun zip(t: Tab) {
         val items = t.selected.values.toList()
-        val dir = t.path ?: items.firstOrNull()?.path?.let(Fs::parent) ?: return
+        val dir = t.path?.takeUnless { Catalog.isCat(it) } ?: items.firstOrNull()?.path?.let(Fs::parent) ?: return
         val name = if (items.size == 1) items[0].name.substringBeforeLast('.').ifEmpty { items[0].name } else "Arsip"
         t.selected.clear()
         dialog = Dlg.Compress(items, dir, name)

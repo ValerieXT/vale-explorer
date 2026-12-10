@@ -47,13 +47,21 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
 
 private val easeOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 @Composable
 fun Home(s: AppState, t: Tab) {
     val p = pal
-    val home = Fs.home
+    val counts = s.catCounts
     LazyColumn(Modifier.fillMaxSize(), state = t.listState(null), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp)) {
         // Satu item tetap di atas: kalau disisipkan belakangan, daftar menahan posisi dan kartu ini tergulir ke luar layar.
         item(key = "top") {
@@ -71,60 +79,163 @@ fun Home(s: AppState, t: Tab) {
                     Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3)
                 }
                 s.vols.firstOrNull()?.let { v -> StorageCard(s, t, v) }
+                s.vols.drop(1).forEach { v ->
+                    Spacer(Modifier.height(8.dp))
+                    Group { NavRow(Icons.Rounded.SdCard, v.name, "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}", last = true, onLong = { s.newTab(v.path) }) { s.go(t, v.path) } }
+                }
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolCard(Icons.Rounded.CleaningServices, "Pembersih", "Bebaskan ruang", p.ok, Modifier.weight(1f)) { s.cleanerOpen = true }
+                    ToolCard(Icons.Rounded.DonutLarge, "Analisis", "Isi penyimpanan", p.accent, Modifier.weight(1f)) { s.analysisOpen = true }
+                }
             }
         }
 
-        // Lokasi lanjutan hanya muncul saat Mode ADB atau Mode root aktif.
-        val locs = buildList {
-            s.vols.drop(1).forEach { v -> add(Loc(Icons.Rounded.SdCard, v.name, "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}", v.path)) }
-            if (s.priv != Priv.NONE) {
-                add(Loc(Icons.Rounded.Android, "Android/data", "Data aplikasi", "$home/Android/data"))
-                add(Loc(Icons.Rounded.Gamepad, "Android/obb", "Data game", "$home/Android/obb"))
-            }
-            if (s.rootMode) {
-                add(Loc(Icons.Rounded.Memory, "Root sistem", "/", "/", mono = true))
-                add(Loc(Icons.Rounded.Storage, "Data internal", "/data", "/data", mono = true))
-                add(Loc(Icons.Rounded.Settings, "Sistem", "/system", "/system", mono = true))
+        item(key = "cat-h") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { SectionLabel("Kategori") }
+                Row(Modifier.padding(top = 16.dp)) {
+                    IconBtn(Icons.Rounded.ViewList, "Tampilan daftar", tint = if (s.homeGrid) p.ink3 else p.accent, size = 20) { s.chooseHomeGrid(false) }
+                    IconBtn(Icons.Rounded.GridView, "Tampilan kisi", tint = if (s.homeGrid) p.accent else p.ink3, size = 20) { s.chooseHomeGrid(true) }
+                }
             }
         }
-        if (locs.isNotEmpty()) {
-            item(key = "loc-h") { SectionLabel("Lokasi") }
-            item(key = "loc") {
-                Group {
-                    locs.forEachIndexed { i, l ->
-                        NavRow(l.icon, l.title, l.sub, mono = l.mono, last = i == locs.lastIndex, onLong = { s.newTab(l.path) }) { s.go(t, l.path) }
+        val home = Fs.home
+        val dl = "$home/${Environment.DIRECTORY_DOWNLOADS}"
+        val entries = Cat.entries.map { c ->
+            HomeEntry(catIcon(c), c.label, counts?.let { (it[c] ?: 0).let { n -> if (n == 0) "Kosong" else "${num(n)} ${c.unit}" } }, catTint(c, p), Catalog.path(c))
+        } + listOf(
+            HomeEntry(Icons.Rounded.Download, "Download", s.folderStats[dl], p.accent, dl),
+            HomeEntry(Icons.Rounded.DeleteOutline, "Sampah", s.folderStats[Fs.trash], p.ink2, Fs.trash),
+        )
+        item(key = "cat") {
+            AnimatedContent(s.homeGrid, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "home") { grid ->
+                if (grid) Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surface).padding(vertical = 14.dp, horizontal = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    entries.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth()) {
+                            row.forEach { e -> CatTile(e, Modifier.weight(1f), onLong = { s.newTab(e.path) }) { s.go(t, e.path) } }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                } else Group {
+                    entries.forEachIndexed { i, e ->
+                        NavRow(e.icon, e.label, trailing = e.trailing, last = i == entries.lastIndex, onLong = { s.newTab(e.path) }) { s.go(t, e.path) }
                     }
                 }
             }
         }
-
-        item(key = "fold-h") { SectionLabel("Folder") }
-        item(key = "fold") {
-            Group {
-                listOf(
-                    Triple(Icons.Rounded.Download, "Download", Environment.DIRECTORY_DOWNLOADS),
-                    Triple(Icons.Rounded.PhotoCamera, "Kamera", Environment.DIRECTORY_DCIM),
-                    Triple(Icons.Rounded.Photo, "Gambar", Environment.DIRECTORY_PICTURES),
-                    Triple(Icons.Rounded.Description, "Dokumen", Environment.DIRECTORY_DOCUMENTS),
-                    Triple(Icons.Rounded.MusicNote, "Musik", Environment.DIRECTORY_MUSIC),
-                    Triple(Icons.Rounded.Movie, "Film", Environment.DIRECTORY_MOVIES),
-                ).forEach { (icon, label, dir) ->
-                    val path = "$home/$dir"
-                    NavRow(icon, label, trailing = s.folderStats[path], onLong = { s.newTab(path) }) { s.go(t, path) }
-                }
-                NavRow(Icons.Rounded.DeleteOutline, "Sampah", trailing = s.folderStats[Fs.trash], last = true, onLong = { s.newTab(Fs.trash) }) { s.go(t, Fs.trash) }
-            }
+        item(key = "hint") {
+            Text(
+                if (counts == null && s.hasAccess) "Menghitung isi penyimpanan…" else "Tekan lama untuk membuka di tab baru",
+                fontSize = 12.sp, color = p.ink3, modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
+    }
+}
 
-        item(key = "set-h") { SectionLabel("Pengaturan") }
-        item(key = "set") {
+private class HomeEntry(val icon: ImageVector, val label: String, val trailing: String?, val tint: Color, val path: String)
+
+private fun num(n: Int) = String.format(java.util.Locale.getDefault(), "%,d", n)
+
+fun catIcon(c: Cat): ImageVector = when (c) {
+    Cat.IMAGE -> Icons.Rounded.Photo
+    Cat.VIDEO -> Icons.Rounded.Movie
+    Cat.AUDIO -> Icons.Rounded.MusicNote
+    Cat.DOC -> Icons.Rounded.Description
+    Cat.APK -> Icons.Rounded.Android
+    Cat.ARCHIVE -> Icons.Rounded.FolderZip
+    Cat.LARGE -> Icons.Rounded.SdStorage
+}
+
+fun catTint(c: Cat, p: Pal): Color = when (c) {
+    Cat.IMAGE -> p.photo
+    Cat.VIDEO -> p.video
+    Cat.AUDIO -> p.audio
+    Cat.DOC -> p.accent
+    Cat.APK -> p.ok
+    Cat.ARCHIVE -> p.warn
+    Cat.LARGE -> p.bad
+}
+
+/** Ikon kategori ala laman rumah: lingkaran berwarna lembut, nama, dan jumlah. */
+@Composable
+private fun CatTile(e: HomeEntry, modifier: Modifier, onLong: () -> Unit, onClick: () -> Unit) {
+    val p = pal
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).press(onLong = onLong, onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(52.dp).clip(CircleShape).background(e.tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(e.icon, null, tint = e.tint, modifier = Modifier.size(26.dp))
+        }
+        Text(e.label, fontSize = 13.sp, color = p.ink, modifier = Modifier.padding(top = 8.dp), maxLines = 1)
+        Text(e.trailing ?: " ", fontSize = 11.sp, color = p.ink3, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ToolCard(icon: ImageVector, title: String, sub: String, tint: Color, modifier: Modifier, onClick: () -> Unit) {
+    val p = pal
+    Row(
+        modifier.clip(RoundedCornerShape(16.dp)).background(p.surface).press(onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+        }
+        Column(Modifier.padding(start = 10.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.ink)
+            Text(sub, fontSize = 12.sp, color = p.ink3)
+        }
+    }
+}
+
+/** Kerangka layar lanjutan (Pengaturan, Pembersih, Analisis): judul dengan tombol kembali. */
+@Composable
+fun SubScreen(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+    val p = pal
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().background(p.bg).windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)) {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconBtn(Icons.Rounded.ArrowBackIosNew, "Kembali", size = 20, onClick = onBack)
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.weight(1f))
+            actions()
+        }
+        content()
+    }
+}
+
+/** Pengaturan, dibuka dari menu titik tiga. */
+@Composable
+fun SettingsScreen(s: AppState) {
+    val p = pal
+    SubScreen("Pengaturan", { s.settingsOpen = false }) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
+            SectionLabel("Tampilan")
             Group {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tema", fontSize = 15.sp, color = p.ink, modifier = Modifier.weight(1f))
                     Segmented(Theme.entries.map { it.label }, s.theme.ordinal, Modifier.width(228.dp)) { s.chooseTheme(Theme.entries[it]) }
                 }
                 Hairline()
-                SwitchRow("Tampilkan file tersembunyi", "File dan folder yang namanya diawali titik", s.showHidden) { s.toggleHidden() }
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Beranda", fontSize = 15.sp, color = p.ink, modifier = Modifier.weight(1f))
+                    Segmented(listOf("Daftar", "Kisi"), if (s.homeGrid) 1 else 0, Modifier.width(160.dp)) { s.chooseHomeGrid(it == 1) }
+                }
+                Hairline()
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Isi folder", fontSize = 15.sp, color = p.ink, modifier = Modifier.weight(1f))
+                    Segmented(ViewMode.entries.map { it.label.substringBefore(' ') }, s.viewMode.ordinal, Modifier.width(240.dp)) { s.chooseView(ViewMode.entries[it]) }
+                }
+                Hairline()
+                SwitchRow("Tampilkan file tersembunyi", "File dan folder yang namanya diawali titik", s.showHidden, last = true) { s.toggleHidden() }
+            }
+
+            SectionLabel("Akses")
+            Group {
                 val adbSt by LocalAdb.state.collectAsState()
                 SwitchRow(
                     "Mode ADB",
@@ -144,21 +255,17 @@ fun Home(s: AppState, t: Tab) {
                         s.rootPresent -> "Root terdeteksi. Aktifkan untuk membuka folder sistem"
                         else -> "Perangkat ini belum di-root"
                     },
-                    s.rootMode, enabled = s.rootPresent,
+                    s.rootMode, enabled = s.rootPresent, last = true,
                 ) { s.setRoot(it) }
+            }
+
+            SectionLabel("Lainnya")
+            Group {
                 NavRow(Icons.Rounded.Info, "Tentang aplikasi", trailing = "v${s.versionName}", last = true) { s.aboutOpen = true }
             }
         }
-        item(key = "hint") {
-            Text(
-                "Tekan lama lokasi untuk membukanya di tab baru",
-                fontSize = 12.sp, color = p.ink3, modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-        }
     }
 }
-
 @Composable
 private fun AccessCard(s: AppState) {
     val p = pal
@@ -300,7 +407,6 @@ fun IosSwitch(on: Boolean, enabled: Boolean = true) {
     }
 }
 
-private data class Loc(val icon: ImageVector, val title: String, val sub: String, val path: String, val mono: Boolean = false)
 
 /** Kontrol segmen ala iOS: penanda putih meluncur dengan pegas ke pilihan baru. */
 @Composable

@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -192,5 +193,81 @@ fun FastScroller(total: Int, shown: Int, first: Int, scrolling: Boolean, modifie
                 },
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.UnfoldMore, "Gulir cepat", tint = if (dragging) p.onAccent else p.ink2, modifier = Modifier.size(18.dp)) }
+    }
+}
+
+/**
+ * Satu kategori seluruh perangkat (mis. semua gambar). Bisa ditampilkan sebagai semua file sekaligus,
+ * atau dikelompokkan per folder; mengetuk folder menampilkan isi kategori di folder itu saja.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun CategoryPage(s: AppState, t: Tab, path: String) {
+    val p = pal
+    val c = Catalog.cat(path) ?: return
+    val dir = Catalog.dir(path)
+    val l = t.listings[path]
+    val items = remember(l, s.showHidden, s.sortBy, s.sortAsc) {
+        l?.items?.let { if (c == Cat.LARGE) it else s.arrange(it) }
+    }
+    val byFolder = s.catByFolder && dir == null && c != Cat.LARGE
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing = t.refreshing && l != null, onRefresh = { s.load(t, path) }, modifier = Modifier.fillMaxSize(),
+    ) {
+        if (items == null) Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.weight(1f)) { Spinner() }
+            Text("Memindai penyimpanan…", fontSize = 13.sp, color = p.ink3, modifier = Modifier.padding(bottom = 120.dp))
+        } else {
+            val header: @Composable () -> Unit = {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+                    if (dir != null) Text(dir, fontSize = 12.sp, color = p.ink3, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, maxLines = 2)
+                    androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${items.size} ${c.unit} · ${Fs.size(items.sumOf { it.size })}" + if (c == Cat.LARGE) " · ≥ 50 MB" else "",
+                            fontSize = 13.sp, color = p.ink2, modifier = Modifier.weight(1f),
+                        )
+                        if (dir == null && c != Cat.LARGE) Segmented(listOf("Semua", "Per folder"), if (s.catByFolder) 1 else 0, Modifier.width(176.dp)) {
+                            s.catByFolder = it == 1
+                        }
+                    }
+                    if (items.isEmpty()) Empty("Tidak ada ${c.unit} di penyimpanan internal")
+                }
+            }
+            if (byFolder) FolderGroups(s, t, c, items, t.listState("$path#dir"), header)
+            else FileList(s, t, items, t.listState(path), t.gridState(path), header = header)
+        }
+    }
+}
+
+@Composable
+private fun FolderGroups(s: AppState, t: Tab, c: Cat, items: List<FItem>, state: LazyListState, header: @Composable () -> Unit) {
+    val p = pal
+    val groups = remember(items) {
+        items.groupBy { Fs.parent(it.path) ?: "/" }.entries.sortedByDescending { it.value.size }.map { it.key to it.value }
+    }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 32.dp)) {
+            item(key = "header") { header() }
+            items(groups, key = { it.first }) { (dir, files) ->
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth().rowPress(onLong = { s.newTab(Catalog.path(c, dir)) }) { s.go(t, Catalog.path(c, dir)) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FileIcon(files.first(), 52.dp)
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                        Text(Fs.label(dir), fontSize = 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${files.size} ${c.unit} · ${Fs.size(files.sumOf { it.size })}", fontSize = 12.sp, color = p.ink3)
+                        Text(dir.removePrefix(Fs.home).ifEmpty { "/" }, fontSize = 11.sp, color = p.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        val total by remember(state) { derivedStateOf { state.layoutInfo.totalItemsCount } }
+        val shown by remember(state) { derivedStateOf { state.layoutInfo.visibleItemsInfo.size } }
+        val first by remember(state) { derivedStateOf { state.firstVisibleItemIndex } }
+        FastScroller(total, shown, first, state.isScrollInProgress, Modifier.align(Alignment.TopEnd)) { state.scrollToItem(it) }
     }
 }

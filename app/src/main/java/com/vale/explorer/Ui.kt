@@ -102,6 +102,11 @@ fun ExplorerApp(s: AppState) {
             key(t.id) { TabPage(s, t) }
         }
         AnimatedVisibility(
+            s.settingsOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { SettingsScreen(s) }
+        AnimatedVisibility(
             s.aboutOpen,
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
@@ -232,8 +237,14 @@ private fun TabPage(s: AppState, t: Tab) {
                         (slideOutHorizontally(navSpring) { w -> -d * w / 4 } + fadeOut(tween(140)))
                 },
                 label = "nav",
-            ) { path -> if (path == null) Home(s, t) else Folder(s, t, path) }
-            if (t.path != null && t.query == null) FabMenu(s, t)
+            ) { path ->
+                when {
+                    path == null -> Home(s, t)
+                    Catalog.isCat(path) -> CategoryPage(s, t, path)
+                    else -> Folder(s, t, path)
+                }
+            }
+            if (t.path != null && !Catalog.isCat(t.path) && t.query == null) FabMenu(s, t)
         }
         BottomBars(s, t)
     }
@@ -306,7 +317,7 @@ private fun MoreMenu(s: AppState, t: Tab) {
     Box {
         IconBtn(Icons.Rounded.MoreHoriz, "Lainnya") { open = true }
         Menu(open, { open = false }) {
-            if (t.path != null) {
+            if (t.path != null && !Catalog.isCat(t.path)) {
                 MenuItem("Folder baru", Icons.Rounded.CreateNewFolder) { open = false; s.askNew(t, true) }
                 MenuItem("File baru", Icons.Rounded.NoteAdd) { open = false; s.askNew(t, false) }
                 MenuItem("Muat ulang", Icons.Rounded.Refresh) { open = false; s.load(t, t.path!!) }
@@ -316,6 +327,10 @@ private fun MoreMenu(s: AppState, t: Tab) {
             MenuItem("Buka di tab baru", Icons.Rounded.Tab) { open = false; s.newTab(t.path) }
             MenuItem("Buka di jendela baru", Icons.Rounded.OpenInNew) { open = false; s.newWindow(t.path) }
             HorizontalDivider(color = pal.line)
+            MenuItem("Pembersih", Icons.Rounded.CleaningServices) { open = false; s.cleanerOpen = true }
+            MenuItem("Analisis penyimpanan", Icons.Rounded.DonutLarge) { open = false; s.analysisOpen = true }
+            HorizontalDivider(color = pal.line)
+            MenuItem("Pengaturan", Icons.Rounded.Settings) { open = false; s.settingsOpen = true }
             MenuItem("Tentang aplikasi", Icons.Rounded.Info) { open = false; s.aboutOpen = true }
         }
     }
@@ -442,7 +457,7 @@ fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false, compact: B
 private fun meta(f: FItem) = if (f.isDir) Fs.date(f.modified) else "${Fs.size(f.size)} · ${Fs.date(f.modified)}"
 
 @Composable
-private fun FileIcon(f: FItem, size: androidx.compose.ui.unit.Dp = 40.dp) {
+internal fun FileIcon(f: FItem, size: androidx.compose.ui.unit.Dp = 40.dp) {
     val p = pal
     val k = f.kind
     val thumb by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
@@ -509,7 +524,7 @@ private fun BottomBars(s: AppState, t: Tab) {
         SelectionBar(s, t)
     }
     AnimatedVisibility(
-        !sel && s.clip != null && t.path != null,
+        !sel && s.clip != null && t.path != null && !Catalog.isCat(t.path),
         enter = slideInVertically(navSpring) { it } + fadeIn(), exit = slideOutVertically(navSpring) { it } + fadeOut(),
     ) { PasteBar(s, t) }
 }
