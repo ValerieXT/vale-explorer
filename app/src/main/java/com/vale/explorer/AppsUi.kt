@@ -27,6 +27,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -98,8 +100,9 @@ fun AppsScreen(s: AppState) {
                             Text("${picked.size} dipilih", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.ink)
                             Text(Fs.size(picked.values.sumOf { it.size }), fontSize = 12.sp, color = p.ink3)
                         }
-                        Btn("Simpan", primary = false) { s.saveApps(picked.values.toList()); picked.clear() }
-                        Btn("Kirim") { s.shareApps(picked.values.toList()) }
+                        IconBtn(androidx.compose.material.icons.Icons.Rounded.SaveAlt, "Simpan") { s.saveApps(picked.values.toList()); picked.clear() }
+                        IconBtn(androidx.compose.material.icons.Icons.Rounded.Share, "Bagikan (Quick Share)") { s.shareApps(picked.values.toList()) }
+                        Btn("Kirim File") { s.sendApps(picked.values.toList()) }
                     }
                 }
             }

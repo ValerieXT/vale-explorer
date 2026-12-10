@@ -1,0 +1,402 @@
+package com.vale.explorer
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pInfo
+import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
+import android.os.Build
+import android.os.Looper
+import android.provider.Settings
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+
+/** Satu file yang akan dikirim: [src] path atau content:// URI, [rel] jalur relatif di sisi penerima. */
+data class Outgoing(val src: String, val rel: String, val size: Long)
+
+/** Penerima yang terlihat di radar (sedang membuka Terima File). */
+data class Peer(val addr: String, val name: String, val ssid: String, val pass: String, val band5: Boolean, val seen: Long)
+
+sealed interface BeamSt {
+    data object Idle : BeamSt
+    data class Ready(val name: String, val band5: Boolean) : BeamSt
+    data class Ask(val from: String, val count: Int, val bytes: Long) : BeamSt
+    data class Connecting(val to: String) : BeamSt
+    data class Moving(val send: Boolean, val peer: String, val done: Long, val total: Long, val speed: Double, val file: String, val turbo: Boolean) : BeamSt
+    data class Finished(val send: Boolean, val total: Long, val ms: Long, val count: Int) : BeamSt
+    data class Failed(val msg: String) : BeamSt
+}
+
+/** Satu blok data: file ke-[file], mulai [off], sepanjang [len]. */
+data class Block(val file: Int, val off: Long, val len: Int)
+
+/**
+ * Kirim File / Terima File lewat Wi-Fi Direct, tanpa internet dan tanpa router.
+ * Penerima membuat grup Wi-Fi Direct (5 GHz bila didukung) dan mengumumkannya lewat penemuan layanan;
+ * pengirim cukup mengetuk penerima di radar. Turbo: beberapa sambungan TCP paralel, blok 4 MB.
+ */
+@SuppressLint("MissingPermission", "NewApi") // izin diminta layar Kirim/Terima; API 29+ hanya dipakai setelah dicek
+object Beam {
+    const val PORT = 8988
+    const val BLOCK = 4 shl 20
+    private const val SVC = "_valeshare._tcp"
+    private const val MAGIC = 0x56414C45 // "VALE"
+
+    val state = MutableStateFlow<BeamSt>(BeamSt.Idle)
+    val peers = MutableStateFlow<List<Peer>>(emptyList())
+
+    private var scope: CoroutineScope? = null
+    private var mgr: WifiP2pManager? = null
+    private var ch: WifiP2pManager.Channel? = null
+    private var server: ServerSocket? = null
+    private var accept: CompletableDeferred<Boolean>? = null
+    @Volatile private var session: Session? = null
+
+    // ---------- kemampuan ----------
+
+    fun hasWifiDirect(ctx: Context) = ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)
+
+    /** Turbo butuh Wi-Fi Direct 5 GHz yang bisa diatur aplikasi (Android 10+). */
+    fun turboSupported(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT >= 29 && hasWifiDirect(ctx) &&
+            runCatching { ctx.applicationContext.getSystemService(WifiManager::class.java).is5GHzBandSupported }.getOrDefault(false)
+
+    fun wifiOn(ctx: Context) = runCatching { ctx.applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled }.getOrDefault(false)
+
+    fun deviceName(ctx: Context): String =
+        runCatching { Settings.Global.getString(ctx.contentResolver, "device_name") }.getOrNull()?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+    /** Pecah semua file menjadi blok; file kosong tetap ikut lewat manifest. */
+    fun plan(sizes: List<Long>, block: Int = BLOCK): List<Block> = sizes.flatMapIndexed { i, size ->
+        (0L until size step block.toLong()).map { off -> Block(i, off, minOf(block.toLong(), size - off).toInt()) }
+    }
+
+    /** File dan isi folder (rekursif) menjadi daftar kiriman. */
+    fun expand(items: List<FItem>): List<Outgoing> = items.flatMap { f ->
+        val root = File(f.path)
+        if (!root.isDirectory) listOfNotNull(Outgoing(f.path, f.name, root.length()).takeIf { root.canRead() })
+        else root.walkTopDown().onFail { _, _ -> }.filter { it.isFile && it.canRead() }
+            .map { Outgoing(it.path, f.name + "/" + it.relativeTo(root).invariantSeparatorsPath, it.length()) }.toList()
+    }
+
+    // ---------- Wi-Fi Direct ----------
+
+    private fun init(ctx: Context): Boolean {
+        if (mgr == null) {
+            mgr = ctx.applicationContext.getSystemService(WifiP2pManager::class.java)
+            ch = mgr?.initialize(ctx.applicationContext, Looper.getMainLooper(), null)
+        }
+        return mgr != null && ch != null
+    }
+
+    private suspend fun call(block: (WifiP2pManager.ActionListener) -> Unit): Boolean = suspendCancellableCoroutine { c ->
+        block(object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { if (c.isActive) c.resume(true) }
+            override fun onFailure(reason: Int) { if (c.isActive) c.resume(false) }
+        })
+    }
+
+    private suspend fun groupInfo(): WifiP2pGroup? = suspendCancellableCoroutine { c -> mgr!!.requestGroupInfo(ch) { c.resume(it) } }
+    private suspend fun connInfo(): WifiP2pInfo? = suspendCancellableCoroutine { c -> mgr!!.requestConnectionInfo(ch) { c.resume(it) } }
+
+    private fun rand(n: Int) = (1..n).map { "abcdefghjkmnpqrstuvwxyz23456789".random() }.joinToString("")
+
+    // ---------- penerima ----------
+
+    fun startReceiving(ctx: Context) {
+        stop()
+        if (!init(ctx)) { state.value = BeamSt.Failed("Perangkat ini tidak mendukung Wi-Fi Direct"); return }
+        val sc = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope = it }
+        sc.launch {
+            val m = mgr!!; val c = ch!!
+            call { m.removeGroup(c, it) }
+            val name = deviceName(ctx)
+            val net = "DIRECT-" + rand(2) + "-Vale"; val pass = rand(12)
+            fun cfg(band: Int) = WifiP2pConfig.Builder().setNetworkName(net).setPassphrase(pass).setGroupOperatingBand(band).build()
+            val band5 = turboSupported(ctx) && call { m.createGroup(c, cfg(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ), it) }
+            val ok = band5 || (Build.VERSION.SDK_INT >= 29 && call { m.createGroup(c, cfg(WifiP2pConfig.GROUP_OWNER_BAND_AUTO), it) }) || call { m.createGroup(c, it) }
+            if (!ok) { state.value = BeamSt.Failed("Wi-Fi Direct tidak bisa dinyalakan. Pastikan Wi-Fi aktif."); return@launch }
+            var g: WifiP2pGroup? = null
+            repeat(20) { if (g == null) { delay(250); g = groupInfo() } }
+            val grp = g ?: run { state.value = BeamSt.Failed("Wi-Fi Direct tidak bisa dinyalakan. Pastikan Wi-Fi aktif."); return@launch }
+            val txt = mapOf("n" to name.take(40), "s" to grp.networkName, "p" to (grp.passphrase ?: ""), "b" to if (band5) "5" else "2")
+            call { m.clearLocalServices(c, it) }
+            call { m.addLocalService(c, WifiP2pDnsSdServiceInfo.newInstance("Vale", SVC, txt), it) }
+            lastName = name; lastBand5 = band5
+            state.value = BeamSt.Ready(name, band5)
+            launch(Dispatchers.IO) { serve() }
+            // Layanan hanya terlihat selama perangkat bisa ditemukan; penemuan berhenti sendiri setelah ~2 menit.
+            while (isActive) { call { m.discoverPeers(c, it) }; delay(20_000) }
+        }
+    }
+
+    fun answer(ok: Boolean) { accept?.complete(ok) }
+
+    private fun serve() {
+        val ss = ServerSocket().apply { reuseAddress = true; receiveBufferSize = 4 shl 20; bind(InetSocketAddress(PORT)) }
+        server = ss
+        while (!ss.isClosed) {
+            val s = runCatching { ss.accept() }.getOrNull() ?: break
+            scope?.launch(Dispatchers.IO) { runCatching { handle(s) }.onFailure { e -> if (session != null) fail(e) }; runCatching { s.close() } }
+        }
+    }
+
+    private class Session(val channels: List<FileChannel>, val total: Long, val count: Int) {
+        val done = AtomicLong()
+        val finished = CompletableDeferred<Unit>()
+    }
+
+    private suspend fun handle(s: Socket) {
+        s.receiveBufferSize = 4 shl 20
+        val inp = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 20))
+        if (inp.readInt() != MAGIC) return
+        when (inp.readByte().toInt()) {
+            1 -> control(s, inp)
+            2 -> data(inp)
+        }
+    }
+
+    private suspend fun control(s: Socket, inp: DataInputStream) {
+        val out = DataOutputStream(s.getOutputStream())
+        val js = JSONObject(String(ByteArray(inp.readInt()).also { inp.readFully(it) }))
+        val from = js.optString("from", "Perangkat")
+        val arr = js.getJSONArray("files")
+        val files = (0 until arr.length()).map { arr.getJSONObject(it).let { o -> o.getString("n") to o.getLong("s") } }
+        val total = files.sumOf { it.second }
+        val ok = CompletableDeferred<Boolean>().also { accept = it }
+        state.value = BeamSt.Ask(from, files.size, total)
+        val yes = withTimeoutOrNull(90_000) { ok.await() } ?: false
+        out.writeBoolean(yes); out.flush()
+        if (!yes) { state.value = BeamSt.Ready(lastName, lastBand5); return }
+        val base = File(Fs.home, "Download/Vale Explorer/Diterima").apply { mkdirs() }
+        val dests = files.map { (rel, size) -> unique(File(base, safe(rel))).also { it.parentFile?.mkdirs() } to size }
+        val chans = dests.map { (f, size) -> RandomAccessFile(f, "rw").apply { setLength(size) }.channel }
+        val sess = Session(chans, total, files.size)
+        session = sess
+        val t0 = System.currentTimeMillis()
+        val ticker = scope?.launch { progress(false, from, sess.done, total, { "${sess.count} file" }, js.optBoolean("turbo")) }
+        if (total == 0L) sess.finished.complete(Unit)
+        sess.finished.await()
+        ticker?.cancel()
+        chans.forEach { runCatching { it.force(false); it.close() } }
+        session = null
+        out.writeBoolean(true); out.flush()
+        state.value = BeamSt.Finished(false, total, System.currentTimeMillis() - t0, files.size)
+    }
+
+    private var lastName = ""
+    private var lastBand5 = false
+
+    /** Setelah selesai menerima, kembali siap menerima lagi. */
+    fun readyAgain() { state.value = BeamSt.Ready(lastName, lastBand5) }
+
+    private fun data(inp: DataInputStream) {
+        val sess = session ?: return
+        val buf = ByteArray(1 shl 20)
+        while (true) {
+            val idx = inp.readInt()
+            if (idx < 0) break
+            var off = inp.readLong()
+            var left = inp.readInt()
+            val chn = sess.channels[idx]
+            while (left > 0) {
+                val n = inp.read(buf, 0, minOf(buf.size, left))
+                if (n < 0) throw java.io.EOFException()
+                val bb = ByteBuffer.wrap(buf, 0, n)
+                while (bb.hasRemaining()) off += chn.write(bb, off)
+                left -= n
+                if (sess.done.addAndGet(n.toLong()) >= sess.total) sess.finished.complete(Unit)
+            }
+        }
+    }
+
+    private fun safe(rel: String) = rel.split('/').filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/").ifEmpty { "file" }
+
+    private fun unique(f: File): File {
+        if (!f.exists()) return f
+        val base = f.nameWithoutExtension; val ext = f.extension.let { if (it.isEmpty()) "" else ".$it" }
+        var i = 1
+        while (true) { val c = File(f.parentFile, "$base ($i)$ext"); if (!c.exists()) return c; i++ }
+    }
+
+    // ---------- pengirim ----------
+
+    fun startScanning(ctx: Context) {
+        stop()
+        if (!init(ctx)) { state.value = BeamSt.Failed("Perangkat ini tidak mendukung Wi-Fi Direct"); return }
+        val m = mgr!!; val c = ch!!
+        m.setDnsSdResponseListeners(c, { _, _, _ -> }) { domain, txt, dev ->
+            if (!domain.contains(SVC)) return@setDnsSdResponseListeners
+            val ssid = txt["s"] ?: return@setDnsSdResponseListeners
+            val p = Peer(dev.deviceAddress, txt["n"] ?: dev.deviceName, ssid, txt["p"] ?: "", txt["b"] == "5", System.currentTimeMillis())
+            peers.value = (peers.value.filter { it.addr != p.addr } + p).sortedBy { it.name }
+        }
+        val sc = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope = it }
+        sc.launch {
+            while (isActive) {
+                call { m.clearServiceRequests(c, it) }
+                call { m.addServiceRequest(c, WifiP2pDnsSdServiceRequest.newInstance(), it) }
+                call { m.discoverServices(c, it) }
+                delay(10_000)
+                val now = System.currentTimeMillis()
+                peers.value = peers.value.filter { now - it.seen < 45_000 }
+            }
+        }
+    }
+
+    fun send(ctx: Context, peer: Peer, files: List<Outgoing>, turbo: Boolean) {
+        val sc = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope = it }
+        sc.launch {
+            state.value = BeamSt.Connecting(peer.name)
+            val m = mgr!!; val c = ch!!
+            call { m.stopPeerDiscovery(c, it) }
+            val cfg = if (Build.VERSION.SDK_INT >= 29) WifiP2pConfig.Builder().setNetworkName(peer.ssid).setPassphrase(peer.pass)
+                .setGroupOperatingBand(if (peer.band5) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build()
+                else WifiP2pConfig().apply { deviceAddress = peer.addr }
+            if (!call { m.connect(c, cfg, it) }) return@launch fail(IllegalStateException("Gagal menyambung ke ${peer.name}"))
+            var host: String? = null
+            repeat(60) { if (host == null) { delay(500); connInfo()?.takeIf { it.groupFormed }?.groupOwnerAddress?.hostAddress?.let { host = it } } }
+            val h = host ?: return@launch fail(IllegalStateException("Penerima tidak menjawab. Dekatkan kedua HP lalu coba lagi."))
+            try {
+                withContext(Dispatchers.IO) { transfer(ctx, h, peer, files, turbo) }
+            } catch (e: Exception) { fail(e) }
+            finally { call { m.removeGroup(c, it) } }
+        }
+    }
+
+    private fun open(h: String): Socket {
+        var last: Exception? = null
+        repeat(20) {
+            try {
+                return Socket().apply { sendBufferSize = 4 shl 20; connect(InetSocketAddress(h, PORT), 5_000) }
+            } catch (e: Exception) { last = e; Thread.sleep(400) }
+        }
+        throw last ?: IllegalStateException("Gagal menyambung")
+    }
+
+    private suspend fun transfer(ctx: Context, h: String, peer: Peer, files: List<Outgoing>, turbo: Boolean) {
+        val ctl = open(h)
+        val out = DataOutputStream(BufferedOutputStream(ctl.getOutputStream()))
+        val inp = DataInputStream(ctl.getInputStream())
+        val js = JSONObject().put("from", deviceName(ctx)).put("turbo", turbo)
+            .put("files", JSONArray().apply { files.forEach { put(JSONObject().put("n", it.rel).put("s", it.size)) } })
+            .toString().toByteArray()
+        out.writeInt(MAGIC); out.writeByte(1); out.writeInt(js.size); out.write(js); out.flush()
+        state.value = BeamSt.Connecting(peer.name)
+        ctl.soTimeout = 100_000
+        if (!inp.readBoolean()) throw IllegalStateException("${peer.name} menolak kiriman")
+        val total = files.sumOf { it.size }
+        val sent = AtomicLong()
+        val queue = ConcurrentLinkedQueue(plan(files.map { it.size }))
+        val current = java.util.concurrent.atomic.AtomicReference(files.firstOrNull()?.rel?.substringAfterLast('/') ?: "")
+        val t0 = System.currentTimeMillis()
+        val sc = scope!!
+        val ticker = sc.launch { progress(true, peer.name, sent, total, { current.get() }, turbo) }
+        val streams = if (turbo) 4 else 1
+        val workers = (1..streams).map {
+            sc.launch(Dispatchers.IO) {
+                val s = open(h)
+                val o = DataOutputStream(BufferedOutputStream(s.getOutputStream(), 1 shl 20))
+                o.writeInt(MAGIC); o.writeByte(2)
+                val buf = ByteArray(1 shl 20)
+                while (true) {
+                    val b = queue.poll() ?: break
+                    val f = files[b.file]
+                    current.set(f.rel.substringAfterLast('/'))
+                    o.writeInt(b.file); o.writeLong(b.off); o.writeInt(b.len)
+                    source(ctx, f.src).use { r ->
+                        r.channel.position(b.off)
+                        var left = b.len
+                        while (left > 0) {
+                            val n = r.read(buf, 0, minOf(buf.size, left))
+                            if (n < 0) throw java.io.EOFException(f.rel)
+                            o.write(buf, 0, n); left -= n; sent.addAndGet(n.toLong())
+                        }
+                    }
+                }
+                o.writeInt(-1); o.flush()
+                s.shutdownOutput()
+                runCatching { s.getInputStream().read() }
+                s.close()
+            }
+        }
+        workers.forEach { it.join() }
+        if (workers.any { it.isCancelled }) throw IllegalStateException("Pengiriman terputus")
+        ctl.soTimeout = 120_000
+        inp.readBoolean() // penerima selesai menulis semua file
+        ticker.cancel()
+        ctl.close()
+        state.value = BeamSt.Finished(true, total, System.currentTimeMillis() - t0, files.size)
+    }
+
+    /** Sumber baca yang bisa diloncat ke offset: file biasa atau dokumen dari pemilih file. */
+    private fun source(ctx: Context, src: String): java.io.FileInputStream =
+        if (src.startsWith("content://")) java.io.FileInputStream(ctx.contentResolver.openFileDescriptor(Uri.parse(src), "r")!!.fileDescriptor)
+        else java.io.FileInputStream(src)
+
+    private suspend fun progress(send: Boolean, peer: String, done: AtomicLong, total: Long, file: () -> String, turbo: Boolean) {
+        var last = done.get(); var t = System.currentTimeMillis(); var speed = 0.0
+        while (true) {
+            delay(200)
+            val now = System.currentTimeMillis(); val d = done.get()
+            val inst = (d - last) * 1000.0 / (now - t).coerceAtLeast(1)
+            speed = if (speed == 0.0) inst else speed * 0.7 + inst * 0.3
+            last = d; t = now
+            state.value = BeamSt.Moving(send, peer, d, total, speed, file(), turbo)
+        }
+    }
+
+    private fun fail(e: Throwable) {
+        state.value = BeamSt.Failed(e.message?.takeIf { it.isNotBlank() } ?: "Pengiriman terputus")
+    }
+
+    /** Hentikan semuanya: server, penemuan, grup Wi-Fi Direct. */
+    fun stop() {
+        accept?.complete(false); accept = null
+        session?.channels?.forEach { runCatching { it.close() } }; session = null
+        runCatching { server?.close() }; server = null
+        scope?.cancel(); scope = null
+        val m = mgr; val c = ch
+        if (m != null && c != null) {
+            m.stopPeerDiscovery(c, null)
+            m.clearServiceRequests(c, null)
+            m.clearLocalServices(c, null)
+            m.removeGroup(c, null)
+        }
+        peers.value = emptyList()
+        state.value = BeamSt.Idle
+    }
+}

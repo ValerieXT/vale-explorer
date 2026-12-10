@@ -86,7 +86,14 @@ fun Home(s: AppState, t: Tab) {
                     ToolCard(Icons.Rounded.CleaningServices, "Pembersih", "Bebaskan ruang", p.ok, Modifier.weight(1f)) { s.cleanerOpen = true }
                     ToolCard(Icons.Rounded.DonutLarge, "Analisis", "Isi penyimpanan", p.accent, Modifier.weight(1f)) { s.analysisOpen = true }
                 }
-                ToolCard(Icons.Rounded.Apps, "Aplikasi", "Kirim APK aplikasi terpasang lewat Quick Share", p.video, Modifier.padding(top = 8.dp).fillMaxWidth()) { s.appsOpen = true }
+                val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                    if (uris.isNotEmpty()) s.sendUris(uris)
+                }
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolCard(Icons.Rounded.Send, "Kirim File", "Ke HP sekitar", p.accent, Modifier.weight(1f)) { pick.launch(arrayOf("*/*")) }
+                    ToolCard(Icons.Rounded.Download, "Terima File", "Dari HP sekitar", p.ok, Modifier.weight(1f)) { s.receiveFiles() }
+                }
+                ToolCard(Icons.Rounded.Apps, "Aplikasi", "Kirim APK aplikasi terpasang ke HP lain", p.video, Modifier.padding(top = 8.dp).fillMaxWidth()) { s.appsOpen = true }
             }
         }
 

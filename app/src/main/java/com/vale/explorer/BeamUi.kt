@@ -1,0 +1,389 @@
+package com.vale.explorer
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/** Permintaan membuka layar Kirim File ([send] dengan daftar file) atau Terima File. */
+class BeamReq(val send: Boolean, val files: List<Outgoing> = emptyList())
+
+private val beamPerms =
+    if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+    else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+@Composable
+fun BeamScreen(s: AppState, req: BeamReq) {
+    val ctx = LocalContext.current
+    var granted by remember { mutableStateOf(beamPerms.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }) }
+    var wifi by remember { mutableStateOf(Beam.wifiOn(ctx)) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> granted = r.values.all { it } }
+    LaunchedEffect(Unit) { if (!granted) ask.launch(beamPerms) }
+    // Wi-Fi dinyalakan dari panel sistem; pantau sampai aktif.
+    LaunchedEffect(wifi) { while (!wifi) { kotlinx.coroutines.delay(600); wifi = Beam.wifiOn(ctx) } }
+    val ready = granted && wifi
+    DisposableEffect(ready) {
+        if (ready) { if (req.send) Beam.startScanning(ctx) else Beam.startReceiving(ctx) }
+        onDispose { Beam.stop() }
+    }
+    SubScreen(if (req.send) "Kirim File" else "Terima File", { s.beam = null }) {
+        when {
+            !granted -> Gate(Icons.Rounded.Wifi, "Izinkan akses perangkat sekitar", "Dibutuhkan untuk menemukan HP lain dan menyambung lewat Wi-Fi Direct. Tidak memakai internet.", "Izinkan") { ask.launch(beamPerms) }
+            !wifi -> Gate(Icons.Rounded.Wifi, "Nyalakan Wi-Fi", "Wi-Fi hanya perlu menyala, tidak harus tersambung ke jaringan mana pun.", "Nyalakan Wi-Fi") {
+                runCatching { ctx.startActivity(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS)) }
+            }
+            req.send -> SendBody(s, req)
+            else -> ReceiveBody(s)
+        }
+    }
+}
+
+@Composable
+private fun Gate(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, action: String, onClick: () -> Unit) {
+    val p = pal
+    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(72.dp).clip(CircleShape).background(p.accent.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = p.accent, modifier = Modifier.size(34.dp))
+        }
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 20.dp), textAlign = TextAlign.Center)
+        Text(sub, fontSize = 14.sp, color = p.ink2, lineHeight = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(24.dp))
+        Btn(action, Modifier.fillMaxWidth()) { onClick() }
+    }
+}
+
+// ---------------- pengirim ----------------
+
+@Composable
+private fun SendBody(s: AppState, req: BeamReq) {
+    val p = pal
+    val ctx = LocalContext.current
+    val st by Beam.state.collectAsState()
+    val peers by Beam.peers.collectAsState()
+    val turboOk = remember { Beam.turboSupported(ctx) }
+    var turbo by remember { mutableStateOf(turboOk) }
+    val total = req.files.sumOf { it.size }
+    AnimatedContent(st is BeamSt.Idle || st is BeamSt.Ready, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) }, label = "send") { scanning ->
+        if (scanning) Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("${req.files.size} file · ${Fs.size(total)}", fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp))
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                RadarField(peers) { peer -> Beam.send(ctx, peer, req.files, turbo) }
+            }
+            Text(
+                if (peers.isEmpty()) "Mencari penerima di sekitar…" else "Ketuk penerima untuk mengirim",
+                fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.Medium,
+            )
+            Text("Penerima membuka Terima File di Vale Explorer", fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(top = 2.dp, bottom = 16.dp))
+            TurboRow(turbo, turboOk) { turbo = it }
+        } else Progress(s, st, total)
+    }
+}
+
+/** Baris Kirim Turbo: abu-abu dan tidak bisa diaktifkan kalau perangkat tidak mendukung. */
+@Composable
+private fun TurboRow(on: Boolean, supported: Boolean, onChange: (Boolean) -> Unit) {
+    val p = pal
+    Row(
+        Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surface)
+            .rowPress { if (supported) onChange(!on) }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val tint = if (supported && on) p.warn else p.ink3
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Bolt, null, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text("Kirim Turbo", fontSize = 15.sp, color = if (supported) p.ink else p.ink3, fontWeight = FontWeight.Medium)
+            Text(
+                if (supported) "Wi-Fi Direct 5 GHz, 4 jalur paralel" else "Perangkat ini tidak mendukung Wi-Fi Direct 5 GHz",
+                fontSize = 12.sp, color = p.ink3, lineHeight = 16.sp,
+            )
+        }
+        IosSwitch(on && supported, supported)
+    }
+}
+
+/** Radar: sapuan berputar dari diri sendiri di tengah; penerima muncul di posisi tetap dengan pegas. */
+@Composable
+private fun RadarField(peers: List<Peer>, onPick: (Peer) -> Unit) {
+    val p = pal
+    val inf = rememberInfiniteTransition(label = "radar")
+    val angle by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "a")
+    val pulse by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "p")
+    BoxWithConstraints(Modifier.padding(16.dp).widthIn(max = 380.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val side = minOf(maxWidth, maxHeight)
+        Box(Modifier.size(side), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val r = size.minDimension / 2
+                val c = center
+                listOf(1f, 0.72f, 0.44f).forEach { drawCircle(p.accent.copy(alpha = 0.14f), r * it - 1, c, style = Stroke(1.dp.toPx())) }
+                // Denyut keluar dari pusat
+                for (k in 0..1) {
+                    val ph = (pulse + k / 2f) % 1f
+                    drawCircle(p.accent.copy(alpha = (1 - ph) * 0.18f), r * (0.18f + 0.82f * ph), c, style = Stroke(2.dp.toPx()))
+                }
+                rotate(angle, c) {
+                    drawArc(
+                        Brush.sweepGradient(0f to Color.Transparent, 0.78f to p.accent.copy(alpha = 0.04f), 1f to p.accent.copy(alpha = 0.32f), center = c),
+                        -70f, 70f, true, Offset(c.x - r, c.y - r), Size(r * 2, r * 2),
+                    )
+                    drawLine(p.accent.copy(alpha = 0.8f), c, Offset(c.x + r, c.y), 2.dp.toPx(), cap = StrokeCap.Round)
+                }
+            }
+            Avatar("Saya", 64.dp, p.accent)
+            val half = with(LocalDensity.current) { side.toPx() / 2 }
+            peers.forEach { peer ->
+                key(peer.addr) {
+                    val h = peer.addr.hashCode()
+                    val a = Math.toRadians(((h ushr 3) % 360).toDouble())
+                    val d = half * (0.52f + ((h ushr 11) % 30) / 100f)
+                    PeerChip(peer, Modifier.offset { IntOffset((cos(a) * d).roundToInt(), (sin(a) * d).roundToInt()) }) { onPick(peer) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeerChip(peer: Peer, modifier: Modifier, onClick: () -> Unit) {
+    val p = pal
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, spring(0.6f, 420f)) }
+    val colors = listOf(p.ok, p.video, p.photo, p.audio, p.warn)
+    Column(
+        modifier.graphicsLayer { val v = 0.6f + 0.4f * enter.value; scaleX = v; scaleY = v; alpha = enter.value.coerceIn(0f, 1f) }
+            .clip(RoundedCornerShape(16.dp)).press(onClick = onClick).padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Avatar(peer.name, 54.dp, colors[(peer.addr.hashCode() and 0x7fffffff) % colors.size])
+        RawText(peer.name, fontSize = 12.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp).widthIn(max = 96.dp))
+        if (peer.band5) Text("5 GHz", fontSize = 10.sp, color = p.warn, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun Avatar(name: String, size: Dp, color: Color) {
+    val initials = name.split(' ', '-', '_').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifEmpty { "?" }
+    Box(
+        Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(color.copy(alpha = 0.95f), color.copy(alpha = 0.7f))))
+            .border(2.dp, Color.White.copy(alpha = 0.6f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) { RawText(initials, color = Color.White, fontSize = (size.value * 0.34f).sp, fontWeight = FontWeight.SemiBold) }
+}
+
+// ---------------- penerima ----------------
+
+@Composable
+private fun ReceiveBody(s: AppState) {
+    val p = pal
+    val st by Beam.state.collectAsState()
+    when (val cur = st) {
+        is BeamSt.Idle, is BeamSt.Ready, is BeamSt.Ask -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Waves(p.accent, (cur as? BeamSt.Ready)?.name ?: "") }
+            val ready = cur as? BeamSt.Ready
+            Text(if (cur is BeamSt.Idle) "Menyiapkan Wi-Fi Direct…" else "Siap menerima", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
+            if (ready != null) RawText(tr("Terlihat sebagai") + " " + ready.name, fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp))
+            Text("Minta pengirim membuka Kirim File, lalu mengetuk perangkat ini", fontSize = 12.sp, color = p.ink3, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
+            if (ready?.band5 == true) Row(Modifier.padding(bottom = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Bolt, null, tint = p.warn, modifier = Modifier.size(16.dp))
+                Text("Turbo siap (5 GHz)", fontSize = 12.sp, color = p.warn, fontWeight = FontWeight.Medium)
+            } else Spacer(Modifier.height(24.dp))
+            AnimatedVisibility(cur is BeamSt.Ask, enter = slideInVertically(spring(1f, 500f)) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                (cur as? BeamSt.Ask)?.let { AskCard(it) }
+            }
+        }
+        else -> Progress(s, cur, (cur as? BeamSt.Moving)?.total ?: 0)
+    }
+}
+
+/** Gelombang yang memancar dari diri sendiri, tanda sedang terlihat oleh pengirim. */
+@Composable
+private fun Waves(color: Color, name: String) {
+    val inf = rememberInfiniteTransition(label = "waves")
+    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "t")
+    Box(Modifier.size(280.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2
+            for (k in 0..2) {
+                val ph = (t + k / 3f) % 1f
+                drawCircle(color.copy(alpha = (1 - ph) * 0.35f), r * (0.3f + 0.7f * ph), center)
+            }
+        }
+        Avatar(name.ifEmpty { "Saya" }, 96.dp, color)
+    }
+}
+
+@Composable
+private fun AskCard(a: BeamSt.Ask) {
+    val p = pal
+    Column(
+        Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.surface).padding(18.dp),
+    ) {
+        RawText(a.from, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
+        Text("ingin mengirim ${a.count} file · ${Fs.size(a.bytes)}", fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 2.dp))
+        Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Btn("Tolak", Modifier.weight(1f), primary = false) { Beam.answer(false) }
+            Btn("Terima", Modifier.weight(1f)) { Beam.answer(true) }
+        }
+    }
+}
+
+// ---------------- proses & hasil ----------------
+
+@Composable
+private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
+    val p = pal
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(32.dp))
+        when (st) {
+            is BeamSt.Connecting -> {
+                Waves(p.accent, st.to)
+                Text("Menyambung ke ${st.to}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = p.ink, textAlign = TextAlign.Center)
+                Text("Menunggu penerima menekan Terima", fontSize = 13.sp, color = p.ink3, modifier = Modifier.padding(top = 4.dp))
+            }
+            is BeamSt.Moving -> {
+                val f = if (st.total > 0) st.done.toFloat() / st.total else 1f
+                val shown by animateFloatAsState(f, tween(220), label = "beam")
+                Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val w = 10.dp.toPx()
+                        val tl = Offset(w / 2, w / 2); val sz = Size(size.width - w, size.height - w)
+                        drawArc(p.accent.copy(alpha = 0.12f), 0f, 360f, false, tl, sz, style = Stroke(w))
+                        drawArc(Brush.sweepGradient(listOf(p.accent.copy(alpha = 0.6f), p.accent)), -90f, 360f * shown, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(speed(st.speed), fontSize = 40.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp, color = p.ink,
+                            style = TextStyle(fontFeatureSettings = "tnum"))
+                        Text("MB/detik", fontSize = 13.sp, color = p.ink3)
+                    }
+                }
+                if (st.turbo) Row(Modifier.padding(top = 16.dp).clip(RoundedCornerShape(12.dp)).background(p.warn.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Bolt, null, tint = p.warn, modifier = Modifier.size(14.dp))
+                    Text("Turbo", fontSize = 12.sp, color = p.warn, fontWeight = FontWeight.SemiBold)
+                }
+                Text((if (st.send) "Mengirim ke " else "Menerima dari ") + st.peer, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = p.ink,
+                    modifier = Modifier.padding(top = 16.dp), textAlign = TextAlign.Center)
+                Text("${Fs.size(st.done)} dari ${Fs.size(st.total)}" + eta(st), fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp),
+                    style = TextStyle(fontFeatureSettings = "tnum"))
+                RawText(st.file, fontSize = 12.sp, color = p.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            }
+            is BeamSt.Finished -> {
+                DoneBurst(p.ok)
+                Text(if (st.send) "Terkirim" else "Diterima", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
+                val secs = (st.ms / 1000.0).coerceAtLeast(0.1)
+                Text("${st.count} file · ${Fs.size(st.total)} dalam ${"%.1f".format(I18n.locale, secs)} dtk", fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp))
+                Text("Rata-rata ${speed(st.total / secs)} MB/detik", fontSize = 13.sp, color = p.ink3, modifier = Modifier.padding(top = 2.dp))
+                Spacer(Modifier.height(28.dp))
+                if (!st.send) {
+                    Btn("Buka folder", Modifier.fillMaxWidth()) {
+                        s.beam = null; s.go(s.tab, "${Fs.home}/Download/Vale Explorer/Diterima")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Btn("Terima lagi", Modifier.fillMaxWidth(), primary = false) { Beam.readyAgain() }
+                } else Btn("Selesai", Modifier.fillMaxWidth()) { s.beam = null }
+            }
+            is BeamSt.Failed -> {
+                Box(Modifier.size(96.dp).clip(CircleShape).background(p.bad.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.ErrorOutline, null, tint = p.bad, modifier = Modifier.size(44.dp))
+                }
+                Text("Belum berhasil", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 20.dp))
+                Text(st.msg, fontSize = 14.sp, color = p.ink2, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+                Spacer(Modifier.height(24.dp))
+                val req = s.beam
+                Btn("Coba lagi", Modifier.fillMaxWidth()) {
+                    val ctx0 = s.ctx
+                    if (req?.send == true) Beam.startScanning(ctx0) else Beam.startReceiving(ctx0)
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+private fun speed(bytesPerSec: Double) = "%.1f".format(I18n.locale, bytesPerSec / (1 shl 20))
+
+private fun eta(st: BeamSt.Moving): String {
+    if (st.speed < 1) return ""
+    val s = ((st.total - st.done) / st.speed).roundToInt()
+    return if (s <= 0) "" else " · sisa ${if (s >= 60) "${s / 60} mnt ${s % 60} dtk" else "$s dtk"}"
+}

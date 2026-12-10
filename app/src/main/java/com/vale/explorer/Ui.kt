@@ -123,6 +123,14 @@ fun ExplorerApp(s: AppState) {
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AppsScreen(s) }
+        val beamReq = s.beam
+        val lastBeam = remember { mutableStateOf<BeamReq?>(null) }
+        if (beamReq != null) lastBeam.value = beamReq
+        AnimatedVisibility(
+            beamReq != null,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { lastBeam.value?.let { BeamScreen(s, it) } }
         AnimatedVisibility(
             s.aboutOpen,
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
@@ -348,6 +356,7 @@ private fun MoreMenu(s: AppState, t: Tab) {
             MenuItem("Pembersih", Icons.Rounded.CleaningServices) { open = false; s.cleanerOpen = true }
             MenuItem("Analisis penyimpanan", Icons.Rounded.DonutLarge) { open = false; s.analysisOpen = true }
             MenuItem("Aplikasi", Icons.Rounded.Apps) { open = false; s.appsOpen = true }
+            MenuItem("Terima File", Icons.Rounded.Download) { open = false; s.receiveFiles() }
             HorizontalDivider(color = pal.line)
             MenuItem("Pengaturan", Icons.Rounded.Settings) { open = false; s.settingsOpen = true }
             MenuItem("Tentang aplikasi", Icons.Rounded.Info) { open = false; s.aboutOpen = true }
@@ -566,7 +575,8 @@ private fun SelectionBar(s: AppState, t: Tab) {
             Box(Modifier.weight(1f)) {
                 BarItem(Icons.Rounded.MoreHoriz, "Lainnya") { more = true }
                 Menu(more, { more = false }) {
-                    if (items.any { !it.isDir }) MenuItem("Bagikan", Icons.Rounded.Share) { more = false; s.share(items); t.selected.clear() }
+                    if (items.any { !it.isDir }) MenuItem("Kirim File", Icons.Rounded.Send) { more = false; s.sendFiles(items); t.selected.clear() }
+                    MenuItem("Bagikan", Icons.Rounded.Share) { more = false; s.share(items); t.selected.clear() }
                     MenuItem("Kompres…", Icons.Rounded.FolderZip) { more = false; s.zip(t) }
                     if (one != null && one.kind != Kind.APK && Arc.canOpen(one)) {
                         MenuItem("Lihat isi arsip", Icons.Rounded.FolderOpen) { more = false; t.selected.clear(); s.archive = one }
