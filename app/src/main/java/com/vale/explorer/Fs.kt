@@ -427,7 +427,8 @@ object Fs {
 
     fun kindOf(ext: String): Kind = when (ext) {
         "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif" -> Kind.IMAGE
-        "mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v", "ts" -> Kind.VIDEO
+        in Raw.exts -> Kind.IMAGE
+        "mp4", "mkv", "webm", "avi", "mov", "3gp", "3g2", "m4v", "ts", "flv", "f4v", "mpg", "mpeg", "m2v", "vob", "m2ts", "mts", "ogv" -> Kind.VIDEO
         "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "amr" -> Kind.AUDIO
         "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "obb" -> Kind.ARCHIVE
         "apk", "apks", "xapk" -> Kind.APK
@@ -464,6 +465,7 @@ object Thumbs {
         val file = File(f.path)
         if (!file.canRead()) return null
         val sz = Size(320, 320)
+        if (f.ext in Raw.exts) return Raw.decode(file.path, 320)?.let { Raw.rotate(it, file.path) }?.also { cache.put(f.path, it) }
         val b = if (Build.VERSION.SDK_INT >= 29) {
             if (f.kind == Kind.VIDEO) ThumbnailUtils.createVideoThumbnail(file, sz, null)
             else ThumbnailUtils.createImageThumbnail(file, sz, null)

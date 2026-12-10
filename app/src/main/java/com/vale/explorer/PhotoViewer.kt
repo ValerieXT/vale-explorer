@@ -222,6 +222,7 @@ private fun ZoomImage(f: FItem, onTap: () -> Unit, onZoom: (Boolean) -> Unit, on
 /** Dekode dengan sampling (maks ~2560 px) dan putar sesuai EXIF, supaya foto kamera tidak miring. */
 private fun decode(ctx: Context, f: FItem): Bitmap? = runCatching {
     val file = Fs.readable(ctx, f)
+    if (f.ext in Raw.exts) return Raw.decode(file.path, 2560)?.let { Raw.rotate(it, file.path) }
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, o)
     var smp = 1
