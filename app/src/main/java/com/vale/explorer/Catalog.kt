@@ -93,6 +93,9 @@ object Catalog {
             return true
         }
         walk(File(Fs.home))
-        return Index(files, empty, System.currentTimeMillis())
+        // Folder bawaan Android (Music, DCIM, Ringtones, …) tetap dibiarkan walau kosong.
+        val std = setOf("Alarms", "Audiobooks", "DCIM", "Documents", "Download", "Movies", "Music", "Notifications",
+            "Pictures", "Podcasts", "Recordings", "Ringtones", "Android").map { "${Fs.home}/$it" }.toSet()
+        return Index(files, empty.filter { it.path !in std }, System.currentTimeMillis())
     }
 }

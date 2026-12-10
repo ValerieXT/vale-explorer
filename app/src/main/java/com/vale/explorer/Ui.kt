@@ -107,6 +107,16 @@ fun ExplorerApp(s: AppState) {
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { SettingsScreen(s) }
         AnimatedVisibility(
+            s.cleanerOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { CleanerScreen(s) }
+        AnimatedVisibility(
+            s.analysisOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { AnalysisScreen(s) }
+        AnimatedVisibility(
             s.aboutOpen,
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),

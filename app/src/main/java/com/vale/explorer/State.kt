@@ -592,8 +592,8 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         }
     }
 
-    private fun deleteNow(items: List<FItem>) {
-        task(TaskKind.DELETE, items.map { it.path }, null, measure = { 0 }) { tk ->
+    private fun deleteNow(items: List<FItem>, after: () -> Unit = {}) {
+        task(TaskKind.DELETE, items.map { it.path }, null, measure = { 0 }, onDone = after) { tk ->
             items.forEach { Fs.delete(it.path, tk); trashIndex.edit().remove(it.path).apply(); trashTime.edit().remove(it.path).apply() }
         }
     }
@@ -603,11 +603,21 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         if (inTrash(t)) return askDelete(t)
         val items = t.selected.values.toList()
         if (items.isEmpty()) return
+        askRemoveItems(items, before = { t.selected.clear() })
+    }
+
+    /** Pilihan hapus untuk daftar file mana pun (dipakai juga oleh Analisis penyimpanan). */
+    fun askRemoveItems(items: List<FItem>, before: () -> Unit = {}, after: () -> Unit = {}) {
         val what = if (items.size == 1) "“${items[0].name}”" else "${items.size} item"
         dialog = Dlg.Choice("Hapus $what?", listOf(
-            Dlg.Opt("Pindahkan ke Sampah", "Masih bisa dipulihkan. Terhapus permanen otomatis setelah 30 hari") { trash(t) },
-            Dlg.Opt("Hapus permanen", "Langsung dihapus, tidak bisa dibatalkan", danger = true) { t.selected.clear(); deleteNow(items) },
+            Dlg.Opt("Pindahkan ke Sampah", "Masih bisa dipulihkan. Terhapus permanen otomatis setelah 30 hari") { before(); trashItems(items, after) },
+            Dlg.Opt("Hapus permanen", "Langsung dihapus, tidak bisa dibatalkan", danger = true) { before(); deleteNow(items, after) },
         ))
+    }
+
+    /** Catatan Sampah ikut dibuang setelah isinya dihapus di luar alur biasa (mis. oleh Pembersih). */
+    fun forgetTrash(paths: List<String>) {
+        paths.forEach { trashIndex.edit().remove(it).apply(); trashTime.edit().remove(it).apply() }
     }
 
     /** Isi Sampah yang sudah lebih dari 30 hari dihapus permanen saat aplikasi dibuka. */
@@ -633,8 +643,12 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val items = t.selected.values.toList()
         if (items.isEmpty()) return
         t.selected.clear()
+        trashItems(items)
+    }
+
+    private fun trashItems(items: List<FItem>, after: () -> Unit = {}) {
         val paths = items.map { it.path }
-        task(TaskKind.TRASH, paths, "Sampah", measure = { if (paths.all { sameVolume(it, Fs.trash) }) 0 else Fs.totalBytes(paths) }) { tk ->
+        task(TaskKind.TRASH, paths, "Sampah", measure = { if (paths.all { sameVolume(it, Fs.trash) }) 0 else Fs.totalBytes(paths) }, onDone = after) { tk ->
             items.forEach { f ->
                 val at = Fs.toTrash(f.path, tk)
                 trashIndex.edit().putString(at, Fs.parent(f.path)).apply()
