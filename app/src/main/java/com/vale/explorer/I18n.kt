@@ -335,7 +335,7 @@ object I18n {
         "Simpan" to "Save", "Sistem" to "System", "Tampilan" to "View", "Tanggal" to "Date", "Tema" to "Theme",
         "Tempel" to "Paste", "Temuan" to "Findings", "Terang" to "Light", "Terkunci" to "Locked", "Tersambung" to "Connected",
         "Tutup" to "Close", "Ubah" to "Edit", "Ukuran" to "Size", "Ulang" to "Repeat", "Urutkan" to "Sort", "Bahasa" to "Language",
-        "terpakai" to "used", "Pindai QR penerima" to "Scan receiver QR", "Tidak muncul di radar pengirim? Pindai QR ini" to "Not on the sender's radar? Scan this QR",
+        "terpakai" to "used", "Pindai QR penerima" to "Scan receiver QR", "Nyalakan Bluetooth agar perangkat muncul seketika di radar" to "Turn on Bluetooth so devices appear instantly on the radar", "Tidak muncul di radar pengirim? Pindai QR ini" to "Not on the sender's radar? Scan this QR",
         "Ini bukan QR Terima File Vale Explorer" to "This is not a Vale Explorer receive QR", "Pemindai QR tidak tersedia" to "QR scanner unavailable", "Sambung lewat QR butuh Android 10 ke atas" to "Connecting by QR needs Android 10 or later", "File terakhir" to "Latest files", "Jelajahi folder" to "Browse folders", "Pilih File" to "Choose Files", "Terbaru" to "Recent", "Arsip" to "Archives", "File" to "Files",
         "Belum ada file di sini" to "No files here yet", "Belum ada yang dipilih" to "Nothing selected", "Berikutnya" to "Next", "Kirim File" to "Send Files", "Terima File" to "Receive Files", "Ke HP sekitar" to "To nearby phones", "Dari HP sekitar" to "From nearby phones",
         "Kirim APK aplikasi terpasang ke HP lain" to "Send installed apps to another phone", "Kirim Turbo" to "Turbo Send", "Wi-Fi Direct 5 GHz, 4 jalur paralel" to "5 GHz Wi-Fi Direct, 4 parallel streams",

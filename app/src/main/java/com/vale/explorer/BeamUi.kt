@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.runtime.produceState
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Wifi
@@ -94,13 +96,21 @@ private val beamPerms =
     if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
     else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 
+/** Opsional: tanpa izin Bluetooth radar tetap jalan lewat Wi-Fi Direct saja, hanya lebih lambat. */
+private val blePerms =
+    if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE) else emptyArray()
+
 @Composable
 fun BeamScreen(s: AppState, req: BeamReq) {
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(beamPerms.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }) }
     var wifi by remember { mutableStateOf(Beam.wifiOn(ctx)) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> granted = r.values.all { it } }
-    LaunchedEffect(Unit) { if (!granted) ask.launch(beamPerms) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = beamPerms.all { p -> ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED }
+    }
+    LaunchedEffect(Unit) {
+        if (!granted || blePerms.any { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }) ask.launch(beamPerms + blePerms)
+    }
     // Wi-Fi dinyalakan dari panel sistem; pantau sampai aktif.
     LaunchedEffect(wifi) { while (!wifi) { kotlinx.coroutines.delay(600); wifi = Beam.wifiOn(ctx) } }
     val ready = granted && wifi
@@ -110,7 +120,7 @@ fun BeamScreen(s: AppState, req: BeamReq) {
     }
     SubScreen(if (req.send) "Kirim File" else "Terima File", { s.beam = null }) {
         when {
-            !granted -> Gate(Icons.Rounded.Wifi, "Izinkan akses perangkat sekitar", "Dibutuhkan untuk menemukan HP lain dan menyambung lewat Wi-Fi Direct. Tidak memakai internet.", "Izinkan") { ask.launch(beamPerms) }
+            !granted -> Gate(Icons.Rounded.Wifi, "Izinkan akses perangkat sekitar", "Dibutuhkan untuk menemukan HP lain dan menyambung lewat Wi-Fi Direct. Tidak memakai internet.", "Izinkan") { ask.launch(beamPerms + blePerms) }
             !wifi -> Gate(Icons.Rounded.Wifi, "Nyalakan Wi-Fi", "Wi-Fi hanya perlu menyala, tidak harus tersambung ke jaringan mana pun.", "Nyalakan Wi-Fi") {
                 runCatching { ctx.startActivity(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS)) }
             }
@@ -156,6 +166,7 @@ private fun SendBody(s: AppState, req: BeamReq) {
                 fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.Medium,
             )
             Text("Penerima membuka Terima File di Vale Explorer", fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+            BtHint()
             // Cadangan kalau penerima tidak muncul di radar: pindai QR di layar penerima.
             Row(
                 Modifier.padding(bottom = 12.dp).clip(RoundedCornerShape(20.dp)).background(p.accent.copy(alpha = 0.14f))
@@ -167,6 +178,25 @@ private fun SendBody(s: AppState, req: BeamReq) {
             }
             TurboRow(turbo, turboOk) { turbo = it }
         } else Progress(s, st, total)
+    }
+}
+
+/** Bluetooth mati: radar hanya mengandalkan Wi-Fi Direct yang lambat. Ketuk untuk membuka pengaturan Bluetooth. */
+@Composable
+private fun BtHint() {
+    val p = pal
+    val ctx = LocalContext.current
+    val on by produceState(Beam.bluetoothOn(ctx)) { while (true) { value = Beam.bluetoothOn(ctx); kotlinx.coroutines.delay(1_000) } }
+    AnimatedVisibility(!on, enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
+        Row(
+            Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp).clip(RoundedCornerShape(14.dp)).background(p.warn.copy(alpha = 0.12f))
+                .press { runCatching { ctx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } }.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Bluetooth, null, tint = p.warn, modifier = Modifier.size(18.dp))
+            Text("Nyalakan Bluetooth agar perangkat muncul seketika di radar", fontSize = 13.sp, color = p.ink, lineHeight = 17.sp,
+                modifier = Modifier.padding(start = 10.dp))
+        }
     }
 }
 
@@ -224,8 +254,8 @@ private fun RadarField(peers: List<Peer>, onPick: (Peer) -> Unit) {
             Avatar("Saya", 64.dp, p.accent)
             val half = with(LocalDensity.current) { side.toPx() / 2 }
             peers.forEach { peer ->
-                key(peer.addr) {
-                    val h = peer.addr.hashCode()
+                key(peer.ssid) {
+                    val h = peer.ssid.hashCode()
                     val a = Math.toRadians(((h ushr 3) % 360).toDouble())
                     val d = half * (0.52f + ((h ushr 11) % 30) / 100f)
                     PeerChip(peer, Modifier.offset { IntOffset((cos(a) * d).roundToInt(), (sin(a) * d).roundToInt()) }) { onPick(peer) }
@@ -246,7 +276,7 @@ private fun PeerChip(peer: Peer, modifier: Modifier, onClick: () -> Unit) {
             .clip(RoundedCornerShape(16.dp)).press(onClick = onClick).padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Avatar(peer.name, 54.dp, colors[(peer.addr.hashCode() and 0x7fffffff) % colors.size])
+        Avatar(peer.name, 54.dp, colors[(peer.ssid.hashCode() and 0x7fffffff) % colors.size])
         RawText(peer.name, fontSize = 12.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp).widthIn(max = 96.dp))
         if (peer.band5) Text("5 GHz", fontSize = 10.sp, color = p.warn, fontWeight = FontWeight.SemiBold)
     }
@@ -281,6 +311,7 @@ private fun ReceiveBody(s: AppState) {
                 Icon(Icons.Rounded.Bolt, null, tint = p.warn, modifier = Modifier.size(16.dp))
                 Text("Turbo siap (5 GHz)", fontSize = 12.sp, color = p.warn, fontWeight = FontWeight.Medium)
             } else Spacer(Modifier.height(24.dp))
+            BtHint()
             ready?.qr?.takeIf { it.isNotEmpty() }?.let { QrCard(it) }
             Spacer(Modifier.height(120.dp))
           }
@@ -339,20 +370,17 @@ private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
             }
             is BeamSt.Moving -> {
                 val f = if (st.total > 0) st.done.toFloat() / st.total else 1f
-                val shown by animateFloatAsState(f, tween(220), label = "beam")
-                Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val w = 10.dp.toPx()
-                        val tl = Offset(w / 2, w / 2); val sz = Size(size.width - w, size.height - w)
-                        drawArc(p.accent.copy(alpha = 0.12f), 0f, 360f, false, tl, sz, style = Stroke(w))
-                        drawArc(Brush.sweepGradient(listOf(p.accent.copy(alpha = 0.6f), p.accent)), -90f, 360f * shown, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
-                    }
+                // Progres bergerak linear (laju konstan) supaya tidak tersendat di antara pembaruan 200 ms.
+                val shown by animateFloatAsState(f, tween(400, easing = LinearEasing), label = "beam")
+                val tint = if (st.turbo) p.warn else p.accent
+                TransferRing(shown, tint) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(speed(st.speed), fontSize = 40.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp, color = p.ink,
+                        Text("${(shown * 100).toInt()}%", fontSize = 52.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.6).sp, color = p.ink,
                             style = TextStyle(fontFeatureSettings = "tnum"))
-                        Text("MB/detik", fontSize = 13.sp, color = p.ink3)
+                        Text(speed(st.speed) + " " + tr("MB/detik"), fontSize = 14.sp, color = p.ink2, style = TextStyle(fontFeatureSettings = "tnum"))
                     }
                 }
+                Flow(if (st.send) "Saya" else st.peer, if (st.send) st.peer else "Saya", tint)
                 if (st.turbo) Row(Modifier.padding(top = 16.dp).clip(RoundedCornerShape(12.dp)).background(p.warn.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Bolt, null, tint = p.warn, modifier = Modifier.size(14.dp))
@@ -394,6 +422,54 @@ private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
             }
             else -> Unit
         }
+    }
+}
+
+/** Cincin progres: busur padat dengan kepala bercahaya yang berdenyut, plus pita tipis berputar di dalam sebagai tanda data masih mengalir. */
+@Composable
+private fun TransferRing(frac: Float, color: Color, content: @Composable () -> Unit) {
+    val inf = rememberInfiniteTransition(label = "ring")
+    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "spin")
+    val glow by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "glow")
+    Box(Modifier.size(248.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = 12.dp.toPx()
+            val r = size.minDimension / 2 - w
+            val c = center
+            drawCircle(color.copy(alpha = 0.10f), r, c, style = Stroke(w))
+            if (frac > 0f) drawArc(color, -90f, 360f * frac, false, Offset(c.x - r, c.y - r), Size(r * 2, r * 2), style = Stroke(w, cap = StrokeCap.Round))
+            // Kepala busur
+            val a = Math.toRadians(-90.0 + 360.0 * frac)
+            val head = Offset(c.x + r * cos(a).toFloat(), c.y + r * sin(a).toFloat())
+            drawCircle(color.copy(alpha = 0.35f * (1 - glow)), w * (0.6f + 0.9f * glow), head)
+            drawCircle(Color.White, w * 0.28f, head)
+            // Pita dalam yang berputar
+            val ri = r - w * 1.9f
+            rotate(spin, c) {
+                for (k in 0..2) drawArc(color.copy(alpha = 0.28f), k * 120f, 34f, false, Offset(c.x - ri, c.y - ri), Size(ri * 2, ri * 2),
+                    style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+            }
+        }
+        content()
+    }
+}
+
+/** Dua avatar dengan butiran yang mengalir dari pengirim (kiri) ke penerima (kanan). */
+@Composable
+private fun Flow(from: String, to: String, color: Color) {
+    val inf = rememberInfiniteTransition(label = "flow")
+    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "t")
+    Row(Modifier.padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(from, 40.dp, color)
+        Canvas(Modifier.padding(horizontal = 10.dp).width(120.dp).height(40.dp)) {
+            val y = size.height / 2
+            drawLine(color.copy(alpha = 0.12f), Offset(0f, y), Offset(size.width, y), 2.dp.toPx(), cap = StrokeCap.Round)
+            for (i in 0 until 5) {
+                val ph = (t + i / 5f) % 1f
+                drawCircle(color.copy(alpha = sin(Math.PI * ph).toFloat()), 3.5.dp.toPx(), Offset(size.width * ph, y))
+            }
+        }
+        Avatar(to, 40.dp, color)
     }
 }
 

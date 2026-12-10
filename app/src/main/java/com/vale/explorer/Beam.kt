@@ -84,6 +84,8 @@ object Beam {
     private var server: ServerSocket? = null
     private var accept: CompletableDeferred<Boolean>? = null
     @Volatile private var session: Session? = null
+    /** Saat transfer berjalan, penemuan dihentikan supaya Wi-Fi tidak berpindah kanal dan melambat. */
+    @Volatile private var busy = false
 
     // ---------- kemampuan ----------
 
@@ -125,9 +127,93 @@ object Beam {
             .map { Outgoing(it.path, f.name + "/" + it.relativeTo(root).invariantSeparatorsPath, it.length()) }.toList()
     }
 
+    // ---------- Bluetooth LE (penemuan) ----------
+    // Penerima menyiarkan kredensial grupnya lewat BLE; pengirim memindai terus sehingga radar berubah seketika.
+    // Kata sandi grup juga sudah tersiar di TXT layanan Wi-Fi Direct, dan penerima tetap harus menekan Terima.
+
+    private const val BLE_ID = 0xFFFF // ID pabrikan untuk pengujian/internal
+    private val BLE_NAME by lazy { android.os.ParcelUuid.fromString("0000fe11-0000-1000-8000-00805f9b34fb") }
+    private var adCb: android.bluetooth.le.AdvertiseCallback? = null
+    private var scanCb: android.bluetooth.le.ScanCallback? = null
+    private var bleAd: (() -> Unit)? = null // menyalakan siaran saat Bluetooth sudah siap
+
+    private fun bt(ctx: Context): android.bluetooth.BluetoothAdapter? {
+        val ok = if (Build.VERSION.SDK_INT >= 31) listOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE)
+            .all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } else true
+        val a = ctx.applicationContext.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+        return a?.takeIf { ok && it.isEnabled }
+    }
+
+    fun bluetoothOn(ctx: Context) = runCatching { ctx.applicationContext.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true }.getOrDefault(false)
+
+    /** Isi siaran: "VL" + pita + 2 huruf kode SSID + kata sandi 12 huruf (muat dalam 31 bita). */
+    fun bleCreds(ssid: String, pass: String, band5: Boolean): ByteArray? {
+        val code = Regex("DIRECT-(..)-Vale").matchEntire(ssid)?.groupValues?.get(1) ?: return null
+        return ("VL" + (if (band5) "5" else "2") + code + pass).toByteArray().takeIf { it.size <= 24 }
+    }
+
+    fun peerFromBle(creds: ByteArray, name: String?): Peer? {
+        val s = String(creds)
+        if (s.length < 6 || !s.startsWith("VL")) return null
+        return Peer("", name?.takeIf { it.isNotBlank() } ?: "Penerima", "DIRECT-" + s.substring(3, 5) + "-Vale", s.substring(5), s[2] == '5', System.currentTimeMillis())
+    }
+
+    private fun advertise(ctx: Context, name: String, creds: ByteArray) {
+        if (adCb != null) return
+        val ad = runCatching { bt(ctx)?.bluetoothLeAdvertiser }.getOrNull() ?: return
+        val set = android.bluetooth.le.AdvertiseSettings.Builder().setAdvertiseMode(android.bluetooth.le.AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setTxPowerLevel(android.bluetooth.le.AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setConnectable(false).build()
+        val data = android.bluetooth.le.AdvertiseData.Builder().addManufacturerData(BLE_ID, creds).build()
+        var nb = name.toByteArray(); var n = name.length
+        while (nb.size > 25) { n--; nb = name.take(n).toByteArray() }
+        val resp = android.bluetooth.le.AdvertiseData.Builder().addServiceData(BLE_NAME, nb).build()
+        val cb = object : android.bluetooth.le.AdvertiseCallback() {
+            override fun onStartFailure(errorCode: Int) { if (adCb === this) adCb = null }
+        }
+        adCb = cb
+        runCatching { ad.startAdvertising(set, data, resp, cb) }.onFailure { adCb = null }
+    }
+
+    private fun scanBle(ctx: Context) {
+        if (scanCb != null || Build.VERSION.SDK_INT < 29) return // sambung tanpa alamat butuh Android 10+
+        val sc = runCatching { bt(ctx)?.bluetoothLeScanner }.getOrNull() ?: return
+        val filter = android.bluetooth.le.ScanFilter.Builder().setManufacturerData(BLE_ID, "VL".toByteArray(), byteArrayOf(-1, -1)).build()
+        val set = android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val cb = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(callbackType: Int, r: android.bluetooth.le.ScanResult) {
+                val rec = r.scanRecord ?: return
+                val creds = rec.getManufacturerSpecificData(BLE_ID) ?: return
+                val name = rec.getServiceData(BLE_NAME)?.let { String(it) }
+                peerFromBle(creds, name)?.let { seen(it) }
+            }
+            override fun onScanFailed(errorCode: Int) { if (scanCb === this) scanCb = null }
+        }
+        scanCb = cb
+        runCatching { sc.startScan(listOf(filter), set, cb) }.onFailure { scanCb = null }
+    }
+
+    private fun stopBle(ctx: Context?) {
+        val c = ctx ?: return
+        adCb?.let { cb -> runCatching { bt(c)?.bluetoothLeAdvertiser?.stopAdvertising(cb) } }; adCb = null
+        scanCb?.let { cb -> runCatching { bt(c)?.bluetoothLeScanner?.stopScan(cb) } }; scanCb = null
+        bleAd = null
+    }
+
+    /** Catat penerima yang terlihat; daftar hanya diganti bila ada yang baru/berubah atau sudah >3 dtk, supaya tidak memicu gambar ulang terus. */
+    private fun seen(p: Peer) {
+        val old = peers.value.find { it.ssid == p.ssid }
+        if (old != null && p.seen - old.seen < 3_000) return
+        // Nama dari BLE bisa terpotong; simpan yang terpanjang dan alamat Wi-Fi Direct yang sudah diketahui.
+        val merged = if (old == null) p else p.copy(addr = p.addr.ifEmpty { old.addr }, name = maxOf(p.name, old.name, compareBy { it.length }))
+        peers.value = (peers.value.filter { it.ssid != p.ssid } + merged).sortedBy { it.name }
+    }
+
     // ---------- Wi-Fi Direct ----------
 
+    private var appCtx: Context? = null
+
     private fun init(ctx: Context): Boolean {
+        appCtx = ctx.applicationContext
         if (mgr == null) {
             mgr = ctx.applicationContext.getSystemService(WifiP2pManager::class.java)
             ch = mgr?.initialize(ctx.applicationContext, Looper.getMainLooper(), null)
@@ -172,8 +258,16 @@ object Beam {
             lastQr = qrText(name, grp.networkName, grp.passphrase ?: "", band5)
             state.value = BeamSt.Ready(name, band5, lastQr)
             launch(Dispatchers.IO) { serve() }
+            val creds = bleCreds(grp.networkName, grp.passphrase ?: "", band5)
             // Layanan hanya terlihat selama perangkat bisa ditemukan; penemuan berhenti sendiri setelah ~2 menit.
-            while (isActive) { call { m.discoverPeers(c, it) }; delay(20_000) }
+            // Siaran BLE dicoba ulang tiap putaran, jadi ikut menyala kalau Bluetooth baru dinyalakan.
+            var tick = 0
+            while (isActive) {
+                if (busy) { delay(1_000); continue }
+                if (tick % 10 == 0) call { m.discoverPeers(c, it) }
+                if (creds != null) advertise(ctx, name, creds)
+                tick++; delay(2_000)
+            }
         }
     }
 
@@ -215,6 +309,7 @@ object Beam {
         val yes = withTimeoutOrNull(90_000) { ok.await() } ?: false
         out.writeBoolean(yes); out.flush()
         if (!yes) { state.value = BeamSt.Ready(lastName, lastBand5, lastQr); return }
+        busy = true; stopBle(appCtx)
         val base = File(Fs.home, "Download/Vale Explorer/Diterima").apply { mkdirs() }
         val dests = files.map { (rel, size) -> unique(File(base, safe(rel))).also { it.parentFile?.mkdirs() } to size }
         val chans = dests.map { (f, size) -> RandomAccessFile(f, "rw").apply { setLength(size) }.channel }
@@ -229,6 +324,7 @@ object Beam {
         session = null
         out.writeBoolean(true); out.flush()
         state.value = BeamSt.Finished(false, total, System.currentTimeMillis() - t0, files.size)
+        busy = false
     }
 
     private var lastName = ""
@@ -276,21 +372,26 @@ object Beam {
         m.setDnsSdResponseListeners(c, { _, _, _ -> }) { domain, txt, dev ->
             if (!domain.contains(SVC)) return@setDnsSdResponseListeners
             val ssid = txt["s"] ?: return@setDnsSdResponseListeners
-            val p = Peer(dev.deviceAddress, txt["n"] ?: dev.deviceName, ssid, txt["p"] ?: "", txt["b"] == "5", System.currentTimeMillis())
-            peers.value = (peers.value.filter { it.addr != p.addr } + p).sortedBy { it.name }
+            seen(Peer(dev.deviceAddress, txt["n"] ?: dev.deviceName, ssid, txt["p"] ?: "", txt["b"] == "5", System.currentTimeMillis()))
         }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope = it }
         sc.launch {
             call { m.clearServiceRequests(c, it) }
             call { m.addServiceRequest(c, WifiP2pDnsSdServiceRequest.newInstance(), it) }
+            var tick = 0
             while (isActive) {
+                if (busy) { delay(1_000); continue }
+                scanBle(ctx)
                 // Banyak HP hanya menjawab pencarian layanan selama pemindaian perangkat sedang berjalan.
-                call { m.discoverPeers(c, it) }
-                delay(1_500)
-                call { m.discoverServices(c, it) }
-                delay(8_000)
+                when (tick % 5) {
+                    0 -> call { m.discoverPeers(c, it) }
+                    1 -> call { m.discoverServices(c, it) }
+                }
+                tick++; delay(2_000)
+                // BLE memperbarui tiap beberapa detik; penerima yang menutup Terima File cepat hilang dari radar.
                 val now = System.currentTimeMillis()
-                peers.value = peers.value.filter { now - it.seen < 45_000 }
+                val keep = peers.value.filter { now - it.seen < (if (scanCb != null) 20_000 else 45_000) }
+                if (keep.size != peers.value.size) peers.value = keep
             }
         }
     }
@@ -300,6 +401,7 @@ object Beam {
         sc.launch {
             state.value = BeamSt.Connecting(peer.name)
             val m = mgr!!; val c = ch!!
+            busy = true; stopBle(appCtx)
             call { m.stopPeerDiscovery(c, it) }
             val cfg = if (Build.VERSION.SDK_INT >= 29) WifiP2pConfig.Builder().setNetworkName(peer.ssid).setPassphrase(peer.pass)
                 .setGroupOperatingBand(if (peer.band5) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build()
@@ -404,6 +506,7 @@ object Beam {
 
     /** Hentikan semuanya: server, penemuan, grup Wi-Fi Direct. */
     fun stop() {
+        busy = false; stopBle(appCtx)
         accept?.complete(false); accept = null
         session?.channels?.forEach { runCatching { it.close() } }; session = null
         runCatching { server?.close() }; server = null
