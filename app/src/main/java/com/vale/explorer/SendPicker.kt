@@ -77,7 +77,7 @@ private fun tint(t: PickTab, p: Pal) = when (t) {
 fun SendPicker(s: AppState) {
     val p = pal
     val ctx = LocalContext.current
-    var tab by remember { mutableStateOf(PickTab.RECENT) }
+    var tab by remember { mutableStateOf<PickTab?>(null) }
     val files = remember { mutableStateMapOf<String, FItem>() }
     val apps = remember { mutableStateMapOf<String, AppInfo>() }
     val ix by produceState<Catalog.Index?>(Catalog.last) { value = Catalog.get(maxAgeMs = 300_000) }
@@ -85,33 +85,21 @@ fun SendPicker(s: AppState) {
     val toggleF = { f: FItem -> if (files.remove(f.path) == null) files[f.path] = f }
     val toggleA = { a: AppInfo -> if (apps.remove(a.pkg) == null) apps[a.pkg] = a }
 
-    SubScreen("Pilih File", { s.pickOpen = false }) {
+    SubScreen(tab?.label ?: "Pilih File", { if (tab != null) tab = null else s.pickOpen = false }) {
         Column(Modifier.fillMaxSize()) {
-            // Tab kategori: lingkaran ikon berwarna seperti Kategori di Beranda; yang aktif terangkat dan diberi cincin.
-            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(PickTab.entries) { t ->
-                    val on = t == tab
-                    val c = tint(t, p)
-                    val lift by animateFloatAsState(if (on) 1f else 0f, spring(0.7f, 500f), label = "tab")
-                    val bg by animateColorAsState(if (on) c.copy(alpha = 0.22f) else c.copy(alpha = 0.10f), tween(180), label = "bg")
-                    Column(
-                        Modifier.clip(RoundedCornerShape(14.dp)).press { tab = t }.padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            Modifier.size(48.dp).graphicsLayer { val v = 1f + 0.08f * lift; scaleX = v; scaleY = v }
-                                .clip(CircleShape).background(bg).border(if (on) 2.dp else 0.dp, if (on) c else Color.Transparent, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(t.icon, null, tint = c, modifier = Modifier.size(22.dp)) }
-                        Text(t.label, fontSize = 12.sp, color = if (on) p.ink else p.ink3, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(top = 6.dp))
-                    }
-                }
-            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                AnimatedContent(tab, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "pick") { t ->
+                AnimatedContent(
+                    tab,
+                    transitionSpec = {
+                        val fwd = targetState != null
+                        (androidx.compose.animation.slideInHorizontally(navSpring) { w -> if (fwd) w / 3 else -w / 3 } + fadeIn(tween(200))) togetherWith
+                            (androidx.compose.animation.slideOutHorizontally(navSpring) { w -> if (fwd) -w / 4 else w / 4 } + fadeOut(tween(140)))
+                    },
+                    label = "pick",
+                ) { t ->
                     val idx = ix
                     when (t) {
+                        null -> PickCategories(idx, allApps, files, apps) { tab = it }
                         PickTab.APPS -> AppGrid(allApps, apps, toggleA)
                         PickTab.FILES -> FolderPick(files, toggleF)
                         else -> if (idx == null) Spinner() else {
@@ -259,6 +247,71 @@ private fun FolderPick(sel: Map<String, FItem>, toggle: (FItem) -> Unit) {
                         RawText(if (f.isDir) Fs.date(f.modified) else "${Fs.size(f.size)} · ${Fs.date(f.modified)}", fontSize = 12.sp, color = p.ink3, maxLines = 1)
                     }
                     Box(Modifier.clip(CircleShape).rowPress { toggle(f) }.padding(8.dp)) { CheckDot(on) }
+                }
+            }
+        }
+    }
+}
+
+/** Halaman pertama Pilih File: kisi kategori seperti Kategori di Beranda, dengan jumlah isi dan jumlah yang sudah dipilih. */
+@Composable
+private fun PickCategories(ix: Catalog.Index?, apps: List<AppInfo>?, selFiles: Map<String, FItem>, selApps: Map<String, AppInfo>, onOpen: (PickTab) -> Unit) {
+    val p = pal
+    val counts = remember(ix) { ix?.let { Catalog.counts(it) } }
+    fun sub(t: PickTab): String = when (t) {
+        PickTab.RECENT -> "File terakhir"
+        PickTab.APPS -> apps?.let { "${it.size} aplikasi" } ?: "…"
+        PickTab.FILES -> "Jelajahi folder"
+        else -> counts?.let { m ->
+            val c = when (t) { PickTab.PHOTO -> Cat.IMAGE; PickTab.VIDEO -> Cat.VIDEO; PickTab.MUSIC -> Cat.AUDIO; PickTab.DOC -> Cat.DOC; PickTab.APK -> Cat.APK; else -> Cat.ARCHIVE }
+            val n = m[c] ?: 0
+            if (n == 0) "Kosong" else "${String.format(I18n.locale, "%,d", n)} ${c.unit}"
+        } ?: "…"
+    }
+    val picked = { t: PickTab ->
+        when (t) {
+            PickTab.APPS -> selApps.size
+            PickTab.PHOTO -> selFiles.values.count { it.kind == Kind.IMAGE }
+            PickTab.VIDEO -> selFiles.values.count { it.kind == Kind.VIDEO }
+            PickTab.MUSIC -> selFiles.values.count { it.kind == Kind.AUDIO }
+            PickTab.APK -> selFiles.values.count { it.kind == Kind.APK }
+            else -> 0
+        }
+    }
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        item {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.surface).padding(vertical = 18.dp, horizontal = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                PickTab.entries.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { t ->
+                            val c = tint(t, p)
+                            val n = picked(t)
+                            Column(
+                                Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).press { onOpen(t) }.padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(Modifier.size(68.dp)) {
+                                    Box(Modifier.fillMaxSize().clip(CircleShape).background(c.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                                        Icon(t.icon, null, tint = c, modifier = Modifier.size(30.dp))
+                                    }
+                                    // Lencana jumlah yang sudah dipilih di kategori ini.
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        n > 0, Modifier.align(Alignment.TopEnd),
+                                        enter = androidx.compose.animation.scaleIn(spring(0.55f, 500f), 0.6f) + fadeIn(), exit = androidx.compose.animation.scaleOut(targetScale = 0.6f) + fadeOut(),
+                                    ) {
+                                        Box(Modifier.clip(CircleShape).background(p.accent).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                            Text("$n", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                                Text(t.label, fontSize = 15.sp, color = p.ink, modifier = Modifier.padding(top = 10.dp), maxLines = 1)
+                                Text(sub(t), fontSize = 12.sp, color = p.ink3, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
