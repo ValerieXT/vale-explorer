@@ -113,6 +113,22 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.SeekParameters
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import android.view.LayoutInflater
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -133,7 +149,11 @@ private val speeds = listOf(1f, 1.25f, 1.5f, 2f, 0.75f)
 fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     val ctx = LocalContext.current
     val video = m.kind == Kind.VIDEO
-    val player = remember { ExoPlayer.Builder(ctx).build() }
+    // Decoder perangkat dulu (hemat baterai); FFmpeg dipakai kalau codec tidak didukung perangkat.
+    val player = remember {
+        ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)).build()
+    }
+    var listOpen by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var index by remember { mutableIntStateOf(0) }
     var pos by remember { mutableLongStateOf(0L) }
@@ -145,8 +165,10 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     var err by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var playlist by remember { mutableStateOf(m.items) }
+    var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(m) {
+      try {
         // File yang hanya terbaca lewat ADB/root disalin dulu; daftar putar dibatasi ke file itu saja.
         val readable = withContext(Dispatchers.IO) { m.items.all { File(it.path).canRead() } }
         val list = if (readable) m.items else listOf(m.items[m.start])
@@ -162,6 +184,8 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
         playlist = list
         player.setMediaItems(items, if (readable) m.start else 0, 0L)
         player.prepare(); player.play()
+      } catch (e: kotlinx.coroutines.CancellationException) { throw e
+      } catch (e: Exception) { loading = false; err = "File ini tidak bisa dibuka: ${e.message ?: e.javaClass.simpleName}" }
     }
 
     // Subtitle: nama yang aktif, nyala/mati, dan pemilih file.
@@ -185,6 +209,7 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onPlaybackStateChanged(state: Int) { loading = state == Player.STATE_BUFFERING }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 index = player.currentMediaItemIndex; title = item?.mediaMetadata?.title?.toString() ?: title; artist = null; err = null
                 subName = item?.localConfiguration?.subtitleConfigurations?.firstOrNull()?.label?.toString()
@@ -192,7 +217,7 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
             override fun onMediaMetadataChanged(md: MediaMetadata) {
                 md.title?.let { title = it.toString() }; artist = md.artist?.toString()
             }
-            override fun onPlayerError(e: PlaybackException) { err = "File ini tidak bisa diputar (${e.errorCodeName})" }
+            override fun onPlayerError(e: PlaybackException) { loading = false; err = "File ini tidak bisa diputar (${e.errorCodeName})" }
         }
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }
@@ -241,10 +266,12 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     val next = { if (player.hasNextMediaItem()) player.seekToNextMediaItem() }
     val sub = "${index + 1} dari ${playlist.size}"
 
-    if (video) VideoUi(player, playing, pos, dur, title, sub, err, controls, speed, subName, subsOn, playlist.getOrNull(index)?.let { File(it.path) },
+    Box(Modifier.fillMaxSize()) {
+    val openOther = { playlist.getOrNull(index)?.let { s.openExternal(it, true) }; Unit }
+    if (video) VideoUi(player, playing, pos, dur, title, sub, err, loading, openOther, controls, speed, subName, subsOn, playlist.getOrNull(index)?.let { File(it.path) },
         onControls = { controls = it }, onRotate = rotate, onToggle = toggle, onPrev = prev, onNext = next,
         onSeek = { player.seekTo(it) }, onSpeed = { speed = it; player.setPlaybackSpeed(it) },
-        onSubs = ::setSubs, onPickSub = { pickSub.launch(arrayOf("*/*")) }, onClose = { s.openMedia = null })
+        onSubs = ::setSubs, onPickSub = { pickSub.launch(arrayOf("*/*")) }, onList = { listOpen = true }, onClose = { s.openMedia = null })
     else AudioUi(playlist.getOrNull(index), playing, pos, dur, title, artist, sub, err, speed, repeat,
         onToggle = toggle, onPrev = prev, onNext = next, onSeek = { player.seekTo(it) },
         onSpeed = { speed = it; player.setPlaybackSpeed(it) },
@@ -252,16 +279,18 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
             repeat = when (repeat) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF }
             player.repeatMode = repeat
         },
-        onClose = { s.openMedia = null })
+        onList = { listOpen = true }, onClose = { s.openMedia = null })
+    PlaylistPanel(listOpen, playlist, index, video, onClose = { listOpen = false }) { i -> player.seekTo(i, 0L); player.play(); listOpen = false }
+    }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
 private fun VideoUi(
-    player: ExoPlayer, playing: Boolean, pos: Long, dur: Long, title: String, sub: String, err: String?, controls: Boolean, speed: Float,
+    player: ExoPlayer, playing: Boolean, pos: Long, dur: Long, title: String, sub: String, err: String?, loading: Boolean, onOther: () -> Unit, controls: Boolean, speed: Float,
     subName: String?, subsOn: Boolean, file: File?,
     onControls: (Boolean) -> Unit, onRotate: () -> Unit, onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
-    onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onClose: () -> Unit,
+    onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onList: () -> Unit, onClose: () -> Unit,
 ) {
     var flash by remember { mutableStateOf<Pair<Boolean, Long>?>(null) } // (maju?, waktu) untuk penanda ±5 dtk
     var boost by remember { mutableStateOf(false) }
@@ -298,7 +327,7 @@ private fun VideoUi(
     ) {
         AndroidView(
             factory = {
-                PlayerView(it).apply {
+                (LayoutInflater.from(it).inflate(R.layout.player_view, null) as PlayerView).apply {
                     useController = false
                     this.player = player
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -341,7 +370,17 @@ private fun VideoUi(
                 Icon(Icons.Rounded.FastForward, null, tint = Color.White, modifier = Modifier.padding(start = 4.dp).size(20.dp))
             }
         }
-        err?.let { Text(it, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(32.dp)) }
+        if (loading && err == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), color = Color.White, strokeWidth = 2.5.dp)
+        err?.let {
+            Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(it, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center)
+                Text(
+                    "Buka dengan aplikasi lain", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 16.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.18f))
+                        .clickable(onClick = onOther).padding(horizontal = 18.dp, vertical = 10.dp),
+                )
+            }
+        }
 
         AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))) {
@@ -367,6 +406,7 @@ private fun VideoUi(
                             MenuItem("Pilih file subtitle", Icons.Rounded.Subtitles) { subMenu = false; onPickSub() }
                         }
                     }
+                    IconBtn(Icons.Rounded.PlaylistPlay, "Daftar putar", tint = Color.White, onClick = onList)
                     IconBtn(Icons.Rounded.ScreenRotation, "Putar layar", tint = Color.White, onClick = onRotate)
                     SpeedChip(speed, Color.White, onSpeed)
                 }
@@ -399,7 +439,7 @@ private fun VideoUi(
 @Composable
 private fun AudioUi(
     f: FItem?, playing: Boolean, pos: Long, dur: Long, title: String, artist: String?, sub: String, err: String?, speed: Float, repeat: Int,
-    onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onRepeat: () -> Unit, onClose: () -> Unit,
+    onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onRepeat: () -> Unit, onList: () -> Unit, onClose: () -> Unit,
 ) {
     val p = pal
     val ctx = LocalContext.current
@@ -412,6 +452,7 @@ private fun AudioUi(
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(Icons.Rounded.ArrowBackIosNew, "Tutup", size = 20, onClick = onClose)
             Text("Sedang diputar · $sub", fontSize = 14.sp, color = p.ink2, modifier = Modifier.weight(1f))
+            IconBtn(Icons.Rounded.PlaylistPlay, "Daftar putar", onClick = onList)
         }
         Column(
             Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 12.dp),
@@ -576,3 +617,66 @@ private fun subConfig(uri: Uri, name: String): MediaItem.SubtitleConfiguration =
         .setLabel(name)
         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
         .build()
+/** Daftar putar di dalam pemutar: pindah file tanpa keluar. Panel meluncur dari kanan. */
+@Composable
+private fun PlaylistPanel(open: Boolean, items: List<FItem>, current: Int, video: Boolean, onClose: () -> Unit, onPick: (Int) -> Unit) {
+    val p = pal
+    if (open) BackHandler { onClose() }
+    AnimatedVisibility(open, enter = fadeIn(tween(160)), exit = fadeOut(tween(140))) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } })
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        AnimatedVisibility(
+            open,
+            enter = slideInHorizontally(navSpring) { it },
+            exit = slideOutHorizontally(navSpring) { it },
+        ) {
+            val list = rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
+            Column(
+                Modifier.fillMaxHeight().widthIn(max = 380.dp).fillMaxWidth(0.86f).background(p.surface)
+                    .windowInsetsPadding(WindowInsets.safeDrawing).pointerInput(Unit) { detectTapGestures { } },
+            ) {
+                Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Daftar putar", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
+                        Text("${items.size} ${if (video) "video" else "lagu"}", fontSize = 12.sp, color = p.ink3)
+                    }
+                    IconBtn(Icons.Rounded.Close, "Tutup", onClick = onClose)
+                }
+                HorizontalDivider(color = p.line, thickness = 0.5.dp)
+                LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(items, key = { _, f -> f.path }) { i, f ->
+                        val on = i == current
+                        Row(
+                            Modifier.fillMaxWidth().rowPress(on) { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ListThumb(f, video)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(f.name, fontSize = 14.sp, color = if (on) p.accentInk else p.ink, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(Fs.size(f.size), fontSize = 12.sp, color = p.ink3)
+                            }
+                            if (on) Icon(Icons.Rounded.GraphicEq, "Sedang diputar", tint = p.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListThumb(f: FItem, video: Boolean) {
+    val p = pal
+    val img by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
+        if (video && value == null) value = withContext(Dispatchers.IO) { Thumbs.load(f) }?.asImageBitmap()
+    }
+    Box(
+        Modifier.size(if (video) 72.dp else 44.dp, 44.dp).clip(RoundedCornerShape(8.dp)).background(p.surface2),
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = img
+        if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Icon(if (video) Icons.Rounded.Movie else Icons.Rounded.MusicNote, null, tint = p.ink3, modifier = Modifier.size(20.dp))
+    }
+}

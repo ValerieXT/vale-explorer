@@ -27,6 +27,8 @@ android {
         targetSdk 34
         versionCode vCode
         versionName vName
+        // Pustaka native (7-Zip, FFmpeg) hanya untuk HP ARM modern/lama dan emulator x86_64; x86 32-bit tidak dipakai.
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
     }
 
     signingConfigs {
@@ -93,8 +95,10 @@ dependencies {
     // ADB bawaan: pairing Wireless debugging + shell tanpa aplikasi lain.
     implementation 'com.flyfishxu:kadb:1.3.0'
     // Pemutar video dan audio bawaan.
-    implementation 'androidx.media3:media3-exoplayer:1.5.1'
-    implementation 'androidx.media3:media3-ui:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer:1.8.0'
+    implementation 'androidx.media3:media3-ui:1.8.0'
+    // Decoder FFmpeg sebagai cadangan: codec yang tidak didukung perangkat (AC3, EAC3, DTS, TrueHD, dll.) tetap bisa diputar.
+    implementation 'io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0'
     // Mesin 7-Zip: buka/ekstrak RAR (termasuk RAR5), ISO, 7z, ZIP, TAR, GZ, dll; buat 7z/ZIP/TAR/GZ/BZ2.
     implementation 'com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03'
 }
