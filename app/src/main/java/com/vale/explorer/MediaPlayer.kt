@@ -128,6 +128,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -245,6 +246,8 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
         onDispose { player.removeListener(l); player.release() }
     }
     LaunchedEffect(player) { while (true) { pos = player.currentPosition; dur = player.duration.coerceAtLeast(0L); delay(250) } }
+    // Kartu pemutar di notifikasi, pusat kontrol, dan layar kunci.
+    MediaSessionFor(ctx, player, title, playing)
     LaunchedEffect(controls, playing) { if (video && controls && playing) { delay(3000); controls = false } }
     // Video tidak berbunyi di belakang; audio tetap jalan saat aplikasi ditinggal sebentar.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (video) player.pause() }
@@ -263,14 +266,19 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     // Film lanskap otomatis tampil lanskap; tombol putar layar mengambil alih. Orientasi bebas lagi saat pemutar ditutup.
     val act = ctx as? Activity
     var userOrient by remember { mutableStateOf(false) }
+    var vAspect by remember { mutableStateOf(android.util.Rational(16, 9)) }
+    val pip = rememberPip(ctx as androidx.activity.ComponentActivity, player, video, playing, vAspect)
+    LaunchedEffect(pip.active) { if (pip.active) { controls = false; listOpen = false } }
     DisposableEffect(Unit) { onDispose { act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } }
     DisposableEffect(player, video) {
         val l = object : Player.Listener {
             override fun onVideoSizeChanged(vs: VideoSize) {
-                if (!video || userOrient || vs.width == 0 || vs.height == 0) return
+                if (!video || vs.width == 0 || vs.height == 0) return
                 val sideways = vs.unappliedRotationDegrees % 180 != 0
                 val w = (if (sideways) vs.height else vs.width) * vs.pixelWidthHeightRatio
                 val h = if (sideways) vs.width else vs.height
+                vAspect = android.util.Rational(w.toInt().coerceAtLeast(1), h.coerceAtLeast(1))
+                if (userOrient) return
                 act?.requestedOrientation = if (w > h) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
@@ -293,7 +301,7 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     if (video) VideoUi(player, playing, pos, dur, title, sub, err, loading, openOther, controls, speed, subName, subsOn, playlist.getOrNull(index)?.let { File(it.path) },
         onControls = { controls = it }, onRotate = rotate, onToggle = toggle, onPrev = prev, onNext = next,
         onSeek = { player.seekTo(it) }, onSpeed = { speed = it; player.setPlaybackSpeed(it) },
-        onSubs = ::setSubs, onPickSub = { pickSub.launch(arrayOf("*/*")) }, onList = { listOpen = true }, onClose = { s.openMedia = null })
+        onSubs = ::setSubs, onPickSub = { pickSub.launch(arrayOf("*/*")) }, onList = { listOpen = true }, onPip = pip.enter, onClose = { s.openMedia = null })
     else AudioUi(playlist.getOrNull(index), playing, pos, dur, title, artist, sub, err, speed, repeat,
         onToggle = toggle, onPrev = prev, onNext = next, onSeek = { player.seekTo(it) },
         onSpeed = { speed = it; player.setPlaybackSpeed(it) },
@@ -312,7 +320,7 @@ private fun VideoUi(
     player: ExoPlayer, playing: Boolean, pos: Long, dur: Long, title: String, sub: String, err: String?, loading: Boolean, onOther: () -> Unit, controls: Boolean, speed: Float,
     subName: String?, subsOn: Boolean, file: File?,
     onControls: (Boolean) -> Unit, onRotate: () -> Unit, onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
-    onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onList: () -> Unit, onClose: () -> Unit,
+    onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onList: () -> Unit, onPip: () -> Unit, onClose: () -> Unit,
 ) {
     val ctl by rememberUpdatedState(controls)
     val strip = rememberFrameStrip(file, dur)
@@ -434,6 +442,7 @@ private fun VideoUi(
                                 }
                             }
                             IconBtn(Icons.Rounded.PlaylistPlay, "Daftar putar", tint = Color.White, size = 20, onClick = onList)
+                            IconBtn(Icons.Rounded.PictureInPictureAlt, "Jendela kecil", tint = Color.White, size = 20, onClick = onPip)
                             IconBtn(Icons.Rounded.ScreenRotation, "Putar layar", tint = Color.White, size = 20, onClick = onRotate)
                             SpeedChip(speed, Color.White, onSpeed)
                         }

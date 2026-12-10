@@ -124,12 +124,6 @@ object Updater {
 
     fun canInstall(ctx: Context) = ctx.packageManager.canRequestPackageInstalls()
 
-    fun openInstallSettings(ctx: Context) {
-        runCatching {
-            ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
-        }.onFailure { ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) }
-    }
-
     suspend fun install(ctx: Context) = withContext(Dispatchers.IO) {
         try {
             val f = file(ctx)

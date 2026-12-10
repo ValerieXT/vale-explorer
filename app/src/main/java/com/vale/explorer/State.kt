@@ -97,6 +97,7 @@ private fun Fs.labelOf(p: String) = when (p) {
 }
 
 private const val TRASH_DAYS = 30
+private const val REQ_SETTINGS = 4120
 
 class AppState(private val act: ComponentActivity, private val scope: CoroutineScope, startPath: String?) {
     private val prefs = act.getSharedPreferences("vale", Context.MODE_PRIVATE)
@@ -191,11 +192,41 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else ContextCompat.checkSelfPermission(act, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
+    private var permWatch: kotlinx.coroutines.Job? = null
+
+    /**
+     * Buka halaman izin di Pengaturan lalu pantau; begitu izinnya aktif, halaman itu ditutup dan
+     * Vale Explorer kembali ke depan sendiri, tanpa pengguna menekan tombol kembali.
+     */
+    @Suppress("DEPRECATION")
+    private fun settingsFor(intents: List<Intent>, granted: () -> Boolean) {
+        val opened = intents.any { i -> runCatching { act.startActivityForResult(i, REQ_SETTINGS) }.isSuccess }
+        if (!opened) return
+        permWatch?.cancel()
+        permWatch = scope.launch {
+            val end = System.currentTimeMillis() + 180_000
+            while (System.currentTimeMillis() < end) {
+                delay(300)
+                if (!granted()) continue
+                act.finishActivity(REQ_SETTINGS)
+                delay(400)
+                // Cadangan kalau Pengaturan terbuka di task lain sehingga tidak bisa ditutup dari sini.
+                if (!act.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) runCatching {
+                    act.startActivity(Intent(act, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                }
+                break
+            }
+        }
+    }
+
     fun requestAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
-            runCatching {
-                act.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${act.packageName}")))
-            }.onFailure { act.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            settingsFor(
+                listOf(
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${act.packageName}")),
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                ),
+            ) { hasAllFiles() }
         } else ActivityCompat.requestPermissions(
             act, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1
         )
@@ -758,7 +789,12 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         scope.launch { Updater.install(act) }
     }
 
-    fun openInstallSettings() = Updater.openInstallSettings(act)
+    fun openInstallSettings() = settingsFor(
+        listOf(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${act.packageName}")),
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+        ),
+    ) { Updater.canInstall(act) }
 
     fun openUrl(url: String) = runCatching { act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
 

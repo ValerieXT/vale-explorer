@@ -33,6 +33,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Android 8–11: masuk PiP saat pengguna meninggalkan aplikasi ketika video berjalan.
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        PipHook.onLeave?.invoke()
+    }
+
     override fun onResume() {
         super.onResume()
         state.onResume()
