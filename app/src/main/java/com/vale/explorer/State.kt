@@ -498,6 +498,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
                 openMedia = MediaOpen(f.kind, all, all.indexOfFirst { it.path == f.path }.coerceAtLeast(0))
             }
             f.kind == Kind.PDF -> pdf = f
+            f.ext == "apks" || f.ext == "xapk" || f.ext == "apkm" -> installSplit(f)
             f.kind != Kind.APK && Arc.canOpen(f) -> archive = f
             Fs.isTextLike(f) -> viewer = f
             else -> openExternal(f, chooser = false)
@@ -574,6 +575,39 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             act.startActivity(Intent.createChooser(i, "Bagikan"))
         } catch (e: Exception) { toast(e.message ?: "Gagal membagikan") }
+    }
+
+    // ---------- aplikasi terpasang ----------
+
+    var appsOpen by mutableStateOf(false)
+
+    /** Kirim APK aplikasi terpasang lewat lembar Bagikan (Quick Share, Bluetooth, dll.). */
+    fun shareApps(apps: List<AppInfo>) = scope.launch {
+        busy = "Menyiapkan APK"
+        try {
+            val dir = java.io.File(act.cacheDir, "apk-share")
+            val files = withContext(Dispatchers.IO) { dir.deleteRecursively(); apps.map { Apps.export(it, dir) } }
+            val uris = files.map { FileProvider.getUriForFile(act, "${act.packageName}.files", it) }
+            val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+            else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            i.type = if (apps.none { it.split }) "application/vnd.android.package-archive" else "*/*"
+            i.clipData = android.content.ClipData.newUri(act.contentResolver, "APK", uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            act.startActivity(Intent.createChooser(i, tr("Kirim aplikasi")))
+        } catch (e: Exception) { toast(e.message ?: "Gagal membagikan") }
+        finally { busy = null }
+    }
+
+    /** Simpan APK ke Download/Vale Explorer/APK. */
+    fun saveApps(apps: List<AppInfo>) = op("Menyimpan APK", after = { toast("Tersimpan di Download/Vale Explorer/APK") }) {
+        val dir = java.io.File(Fs.home, "Download/Vale Explorer/APK")
+        apps.forEach { Apps.export(it, dir) }
+    }
+
+    /** Pasang paket .apks/.xapk/.apkm (aplikasi split) yang diterima dari HP lain. */
+    fun installSplit(f: FItem) {
+        if (!Updater.canInstall(act)) { toast("Izinkan pemasangan dari Vale Explorer dulu"); openInstallSettings(); return }
+        op("Memasang ${f.name}") { Apps.installSplits(act, Fs.readable(act, f)) }
     }
 
     fun copyPath(f: FItem) {

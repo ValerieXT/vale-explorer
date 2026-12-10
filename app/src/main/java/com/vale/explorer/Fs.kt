@@ -431,7 +431,7 @@ object Fs {
         "mp4", "mkv", "webm", "avi", "mov", "3gp", "3g2", "m4v", "ts", "flv", "f4v", "mpg", "mpeg", "m2v", "vob", "m2ts", "mts", "ogv" -> Kind.VIDEO
         "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "amr" -> Kind.AUDIO
         "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "obb" -> Kind.ARCHIVE
-        "apk", "apks", "xapk" -> Kind.APK
+        "apk", "apks", "xapk", "apkm" -> Kind.APK
         "pdf" -> Kind.PDF
         in textExt -> Kind.TEXT
         in codeExt -> Kind.CODE

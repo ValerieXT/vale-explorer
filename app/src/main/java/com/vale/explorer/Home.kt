@@ -86,6 +86,7 @@ fun Home(s: AppState, t: Tab) {
                     ToolCard(Icons.Rounded.CleaningServices, "Pembersih", "Bebaskan ruang", p.ok, Modifier.weight(1f)) { s.cleanerOpen = true }
                     ToolCard(Icons.Rounded.DonutLarge, "Analisis", "Isi penyimpanan", p.accent, Modifier.weight(1f)) { s.analysisOpen = true }
                 }
+                ToolCard(Icons.Rounded.Apps, "Aplikasi", "Kirim APK aplikasi terpasang lewat Quick Share", p.video, Modifier.padding(top = 8.dp).fillMaxWidth()) { s.appsOpen = true }
             }
         }
 

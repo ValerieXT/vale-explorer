@@ -119,6 +119,11 @@ fun ExplorerApp(s: AppState) {
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AnalysisScreen(s) }
         AnimatedVisibility(
+            s.appsOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { AppsScreen(s) }
+        AnimatedVisibility(
             s.aboutOpen,
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
@@ -342,6 +347,7 @@ private fun MoreMenu(s: AppState, t: Tab) {
             HorizontalDivider(color = pal.line)
             MenuItem("Pembersih", Icons.Rounded.CleaningServices) { open = false; s.cleanerOpen = true }
             MenuItem("Analisis penyimpanan", Icons.Rounded.DonutLarge) { open = false; s.analysisOpen = true }
+            MenuItem("Aplikasi", Icons.Rounded.Apps) { open = false; s.appsOpen = true }
             HorizontalDivider(color = pal.line)
             MenuItem("Pengaturan", Icons.Rounded.Settings) { open = false; s.settingsOpen = true }
             MenuItem("Tentang aplikasi", Icons.Rounded.Info) { open = false; s.aboutOpen = true }
