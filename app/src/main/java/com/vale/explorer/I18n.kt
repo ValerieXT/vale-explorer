@@ -335,7 +335,7 @@ object I18n {
         "Simpan" to "Save", "Sistem" to "System", "Tampilan" to "View", "Tanggal" to "Date", "Tema" to "Theme",
         "Tempel" to "Paste", "Temuan" to "Findings", "Terang" to "Light", "Terkunci" to "Locked", "Tersambung" to "Connected",
         "Tutup" to "Close", "Ubah" to "Edit", "Ukuran" to "Size", "Ulang" to "Repeat", "Urutkan" to "Sort", "Bahasa" to "Language",
-        "terpakai" to "used", "Ikon" to "Icons", "Lain-lain" to "Other", "Bahasa Indonesia" to "Indonesian", "Indonesia" to "Indonesian",
+        "terpakai" to "used", "ditemukan" to "found", "Selesai memindai" to "Scan complete", "Ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×" to "Double-tap: ±5 s · hold right side: 2×", "Ikon" to "Icons", "Lain-lain" to "Other", "Bahasa Indonesia" to "Indonesian", "Indonesia" to "Indonesian",
     )
 
     // Teks dengan angka atau nama: diganti per frasa, urutan penting (yang panjang dulu).

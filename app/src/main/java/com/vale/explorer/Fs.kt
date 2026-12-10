@@ -102,7 +102,21 @@ object Fs {
             )
         }.toList()
 
-    fun File.toItem() = FItem(
+    /**
+     * Satu panggilan stat per file. Di /sdcard (FUSE) tiap isDirectory/length/lastModified/canRead adalah
+     * panggilan terpisah yang lambat; ini memangkasnya dari enam menjadi satu.
+     */
+    fun File.toItem(): FItem = try {
+        val st = android.system.Os.stat(path)
+        val m = st.st_mode
+        val dir = android.system.OsConstants.S_ISDIR(m)
+        FItem(
+            name = name, path = absolutePath, isDir = dir, size = if (dir) 0 else st.st_size, modified = st.st_mtime * 1000,
+            perms = (if (dir) "d" else "-") + (if (m and 0x100 != 0) "r" else "-") + (if (m and 0x80 != 0) "w" else "-") + (if (m and 0x40 != 0) "x" else "-"),
+        )
+    } catch (e: android.system.ErrnoException) { toItemSlow() }
+
+    private fun File.toItemSlow() = FItem(
         name = name,
         path = absolutePath,
         isDir = isDirectory,

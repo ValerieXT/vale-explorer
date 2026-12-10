@@ -89,7 +89,7 @@ fun FileList(
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
-                items(items, key = { it.path }) { FileTile(s, t, it, mode == ViewMode.LARGE) }
+                items(items, key = { it.path }, contentType = { if (it.isDir) 0 else 1 }) { FileTile(s, t, it, mode == ViewMode.LARGE) }
                 if (footer != null) item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
             }
             val total by remember(grid) { derivedStateOf { grid.layoutInfo.totalItemsCount } }
@@ -111,7 +111,7 @@ fun FileList(
 }
 
 private fun LazyListScope.rows(s: AppState, t: Tab, items: List<FItem>, compact: Boolean, showPath: Boolean) =
-    items(items, key = { it.path }) { FileRow(s, t, it, showPath, compact) }
+    items(items, key = { it.path }, contentType = { if (it.isDir) 0 else 1 }) { FileRow(s, t, it, showPath, compact) }
 
 /** Kotak file untuk mode kisi: gambar pratinjau besar, nama dua baris. */
 @Composable
@@ -206,8 +206,9 @@ fun CategoryPage(s: AppState, t: Tab, path: String) {
     val c = Catalog.cat(path) ?: return
     val dir = Catalog.dir(path)
     val l = t.listings[path]
-    val items = remember(l, s.showHidden, s.sortBy, s.sortAsc) {
-        l?.items?.let { if (c == Cat.LARGE) it else s.arrange(it) }
+    val sort = s.sortOf(path)
+    val items = remember(l, s.showHidden, sort) {
+        l?.items?.let { if (c == Cat.LARGE) it else s.arrange(it, path) }
     }
     val byFolder = s.catByFolder && dir == null && c != Cat.LARGE
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(

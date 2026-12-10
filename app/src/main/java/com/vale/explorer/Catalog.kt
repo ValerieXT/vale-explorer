@@ -1,6 +1,9 @@
 package com.vale.explorer
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -75,27 +78,37 @@ object Catalog {
             ?: withContext(Dispatchers.IO) { scan() }.also { last = it }
     }
 
-    private fun scan(): Index {
-        val files = ArrayList<FItem>(8192)
-        val empty = ArrayList<FItem>()
+    private suspend fun scan(): Index = coroutineScope {
         val skip = setOf("${Fs.home}/Android/data", "${Fs.home}/Android/obb", Fs.trash)
         // true kalau folder berisi sesuatu (termasuk isi tersembunyi atau yang tidak terbaca).
-        fun walk(d: File): Boolean {
+        fun walk(d: File, files: MutableList<FItem>, empty: MutableList<FItem>): Boolean {
             val list = d.listFiles() ?: return true
             if (list.isEmpty()) return false
             for (f in list) {
                 if (f.name.startsWith('.')) continue
-                if (f.isDirectory) {
+                val it = with(Fs) { f.toItem() }
+                if (it.isDir) {
                     if (f.path in skip) continue
-                    if (!walk(f)) empty.add(FItem(f.name, f.path, true, 0, f.lastModified()))
-                } else files.add(FItem(f.name, f.path, false, f.length(), f.lastModified()))
+                    if (!walk(f, files, empty)) empty.add(it)
+                } else files.add(it)
             }
             return true
         }
-        walk(File(Fs.home))
+        // Folder teratas dipindai bersamaan: FUSE melayani beberapa permintaan sekaligus jauh lebih cepat.
+        val top = File(Fs.home).listFiles().orEmpty().filter { !it.name.startsWith('.') && it.path !in skip }
+        val parts = top.map { f ->
+            async(io) {
+                val files = ArrayList<FItem>(); val empty = ArrayList<FItem>()
+                val item = with(Fs) { f.toItem() }
+                if (item.isDir) { if (!walk(f, files, empty)) empty.add(item) } else files.add(item)
+                files to empty
+            }
+        }.awaitAll()
         // Folder bawaan Android (Music, DCIM, Ringtones, …) tetap dibiarkan walau kosong.
         val std = setOf("Alarms", "Audiobooks", "DCIM", "Documents", "Download", "Movies", "Music", "Notifications",
             "Pictures", "Podcasts", "Recordings", "Ringtones", "Android").map { "${Fs.home}/$it" }.toSet()
-        return Index(files, empty.filter { it.path !in std }, System.currentTimeMillis())
+        Index(parts.flatMap { it.first }, parts.flatMap { it.second }.filter { it.path !in std }, System.currentTimeMillis())
     }
+
+    private val io = Dispatchers.IO.limitedParallelism(6)
 }

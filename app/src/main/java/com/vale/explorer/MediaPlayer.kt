@@ -48,6 +48,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -127,6 +129,7 @@ import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DefaultLoadControl
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -138,6 +141,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -150,7 +154,10 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
     val video = m.kind == Kind.VIDEO
     // Decoder perangkat dulu (hemat baterai); FFmpeg dipakai kalau codec tidak didukung perangkat.
     val player = remember {
-        ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)).build()
+        ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
+            // File lokal: mulai putar setelah 250 ms data, tidak menunggu buffer besar.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2_500, 30_000, 250, 500).build())
+            .build()
     }
     var listOpen by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -168,17 +175,15 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
 
     LaunchedEffect(m) {
       try {
+        // Hanya file yang dipilih yang diperiksa; daftar putar dibuat tanpa menyentuh disk, jadi video langsung diputar.
         // File yang hanya terbaca lewat ADB/root disalin dulu; daftar putar dibatasi ke file itu saja.
-        val readable = withContext(Dispatchers.IO) { m.items.all { File(it.path).canRead() } }
-        val list = if (readable) m.items else listOf(m.items[m.start])
-        val items = withContext(Dispatchers.IO) {
-            list.map { f ->
-                val b = MediaItem.Builder().setUri(Uri.fromFile(if (readable) File(f.path) else Fs.readable(ctx, f)))
-                    .setMediaId(f.path).setMediaMetadata(MediaMetadata.Builder().setTitle(f.name).build())
-                // Subtitle otomatis: file .srt/.vtt/.ass dengan nama yang sama di folder yang sama.
-                if (video) siblingSubtitle(File(f.path))?.let { sf -> b.setSubtitleConfigurations(listOf(subConfig(Uri.fromFile(sf), sf.name))) }
-                b.build()
-            }
+        val start = m.items[m.start]
+        val readable = withContext(Dispatchers.IO) { File(start.path).canRead() }
+        val list = if (readable) m.items else listOf(start)
+        val copy = if (readable) null else withContext(Dispatchers.IO) { Fs.readable(ctx, start) }
+        val items = list.map { f ->
+            MediaItem.Builder().setUri(Uri.fromFile(copy ?: File(f.path)))
+                .setMediaId(f.path).setMediaMetadata(MediaMetadata.Builder().setTitle(f.name).build()).build()
         }
         playlist = list
         player.setMediaItems(items, if (readable) m.start else 0, 0L)
@@ -205,6 +210,20 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
         player.seekTo(idx, at); player.play()
         subName = name; setSubs(true)
     }
+    // Subtitle otomatis (.srt/.vtt/.ass senama di folder yang sama), dicari hanya untuk video yang sedang diputar.
+    val subScope = rememberCoroutineScope()
+    val subChecked = remember { HashSet<String>() }
+    suspend fun attachSubtitle(item: MediaItem) {
+        val id = item.mediaId
+        if (!subChecked.add(id)) return
+        val sf = withContext(Dispatchers.IO) { siblingSubtitle(File(id)) } ?: return
+        val idx = player.currentMediaItemIndex
+        if (player.currentMediaItem?.mediaId != id) return
+        val at = player.currentPosition
+        player.replaceMediaItem(idx, item.buildUpon().setSubtitleConfigurations(listOf(subConfig(Uri.fromFile(sf), sf.name))).build())
+        player.seekTo(idx, at)
+        subName = sf.name
+    }
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
@@ -212,6 +231,7 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 index = player.currentMediaItemIndex; title = item?.mediaMetadata?.title?.toString() ?: title; artist = null; err = null
                 subName = item?.localConfiguration?.subtitleConfigurations?.firstOrNull()?.label?.toString()
+                if (video && item != null && subName == null) subScope.launch { attachSubtitle(item) }
             }
             override fun onMediaMetadataChanged(md: MediaMetadata) {
                 md.title?.let { title = it.toString() }; artist = md.artist?.toString()
@@ -291,6 +311,7 @@ private fun VideoUi(
     onControls: (Boolean) -> Unit, onRotate: () -> Unit, onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit,
     onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onList: () -> Unit, onClose: () -> Unit,
 ) {
+    val ctl by rememberUpdatedState(controls)
     var flash by remember { mutableStateOf<Pair<Boolean, Long>?>(null) } // (maju?, waktu) untuk penanda ±5 dtk
     var boost by remember { mutableStateOf(false) }
     var subMenu by remember { mutableStateOf(false) }
@@ -317,7 +338,8 @@ private fun VideoUi(
                 // Lepas setelah ditahan: kembali ke kecepatan yang dipilih.
                 onPress = { tryAwaitRelease(); if (boost) { boost = false; player.setPlaybackSpeed(speed) } },
                 // Ketuk di mana saja: jeda/putar. Kontrol tampil saat dijeda.
-                onTap = { val was = player.isPlaying; onToggle(); onControls(was) },
+                // Seperti iOS: ketuk menampilkan atau menyembunyikan kontrol; jeda lewat tombol tengah.
+                onTap = { onControls(!ctl) },
                 onDoubleTap = { o -> seekBy(if (o.x > size.width / 2) 5_000 else -5_000) },
                 // Tahan sisi kanan: 2× selama jari menempel.
                 onLongPress = { o -> if (o.x > size.width / 2 && player.isPlaying) { boost = true; player.setPlaybackSpeed(2f) } },
@@ -369,7 +391,7 @@ private fun VideoUi(
                 Icon(Icons.Rounded.FastForward, null, tint = Color.White, modifier = Modifier.padding(start = 4.dp).size(20.dp))
             }
         }
-        if (loading && err == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), color = Color.White, strokeWidth = 2.5.dp)
+        if (loading && err == null && !controls) CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), color = Color.White, strokeWidth = 2.5.dp)
         err?.let {
             Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(it, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center)
@@ -381,55 +403,63 @@ private fun VideoUi(
             }
         }
 
-        AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))) {
+        // Kontrol ala iOS: tombol kaca bulat, kapsul aksi di kanan atas, ikon besar tanpa latar di tengah, kapsul penggeser di bawah.
+        AnimatedVisibility(controls, enter = fadeIn(tween(180)), exit = fadeOut(tween(220))) {
+            Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = 0.32f)) }) {
                 Row(
-                    Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
-                        .windowInsetsPadding(WindowInsets.safeDrawing).height(56.dp).padding(horizontal = 4.dp),
+                    Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconBtn(Icons.Rounded.ArrowBackIosNew, "Tutup", tint = Color.White, size = 20, onClick = onClose)
-                    Column(Modifier.weight(1f)) {
-                        RawText(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(sub, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                    Glass(Modifier.size(40.dp), CircleShape) { IconBtn(Icons.Rounded.Close, "Tutup", tint = Color.White, size = 20, onClick = onClose) }
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        RawText(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sub, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
                     }
-                    Box {
-                        IconBtn(
-                            if (subName != null && subsOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff, "Subtitle",
-                            tint = Color.White,
-                        ) { subMenu = true }
-                        Menu(subMenu, { subMenu = false }) {
-                            if (subName != null) MenuItem(if (subsOn) "Matikan subtitle" else "Nyalakan subtitle", if (subsOn) Icons.Rounded.Check else null) {
-                                subMenu = false; onSubs(!subsOn)
+                    Glass(Modifier.height(40.dp), RoundedCornerShape(20.dp)) {
+                        Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box {
+                                IconBtn(
+                                    if (subName != null && subsOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff, "Subtitle",
+                                    tint = Color.White, size = 20,
+                                ) { subMenu = true }
+                                Menu(subMenu, { subMenu = false }) {
+                                    if (subName != null) MenuItem(if (subsOn) "Matikan subtitle" else "Nyalakan subtitle", if (subsOn) Icons.Rounded.Check else null) {
+                                        subMenu = false; onSubs(!subsOn)
+                                    }
+                                    MenuItem("Pilih file subtitle", Icons.Rounded.Subtitles) { subMenu = false; onPickSub() }
+                                }
                             }
-                            MenuItem("Pilih file subtitle", Icons.Rounded.Subtitles) { subMenu = false; onPickSub() }
+                            IconBtn(Icons.Rounded.PlaylistPlay, "Daftar putar", tint = Color.White, size = 20, onClick = onList)
+                            IconBtn(Icons.Rounded.ScreenRotation, "Putar layar", tint = Color.White, size = 20, onClick = onRotate)
+                            SpeedChip(speed, Color.White, onSpeed)
                         }
                     }
-                    IconBtn(Icons.Rounded.PlaylistPlay, "Daftar putar", tint = Color.White, onClick = onList)
-                    IconBtn(Icons.Rounded.ScreenRotation, "Putar layar", tint = Color.White, onClick = onRotate)
-                    SpeedChip(speed, Color.White, onSpeed)
                 }
-                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconBtn(Icons.Rounded.SkipPrevious, "Sebelumnya", tint = Color.White, size = 28, onClick = onPrev)
-                    IconBtn(Icons.Rounded.Replay5, "Mundur 5 detik", tint = Color.White, size = 32) { seekBy(-5_000) }
-                    PlayButton(playing, Color.White.copy(alpha = 0.18f), Color.White, onToggle)
-                    IconBtn(Icons.Rounded.Forward5, "Maju 5 detik", tint = Color.White, size = 32) { seekBy(5_000) }
-                    IconBtn(Icons.Rounded.SkipNext, "Berikutnya", tint = Color.White, size = 28, onClick = onNext)
+                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconBtn(Icons.Rounded.SkipPrevious, "Sebelumnya", tint = Color.White.copy(alpha = 0.85f), size = 26, onClick = onPrev)
+                    IconBtn(Icons.Rounded.Replay5, "Mundur 5 detik", tint = Color.White, size = 34) { seekBy(-5_000) }
+                    Box(Modifier.size(72.dp).clip(CircleShape).press(onClick = onToggle), contentAlignment = Alignment.Center) {
+                        if (loading && err == null) CircularProgressIndicator(Modifier.size(40.dp), color = Color.White, strokeWidth = 2.5.dp)
+                        else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "Jeda" else "Putar", tint = Color.White, modifier = Modifier.size(60.dp))
+                    }
+                    IconBtn(Icons.Rounded.Forward5, "Maju 5 detik", tint = Color.White, size = 34) { seekBy(5_000) }
+                    IconBtn(Icons.Rounded.SkipNext, "Berikutnya", tint = Color.White.copy(alpha = 0.85f), size = 26, onClick = onNext)
                 }
-                Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
-                        .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp, vertical = 8.dp),
+                Glass(
+                    Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp).fillMaxWidth(),
+                    RoundedCornerShape(22.dp),
                 ) {
-                    SeekBar(
-                        pos, dur, Color.White, Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.75f), onSeek,
-                        onDrag = { f -> scrub(f) }, preview = { ms -> FramePreview(file, ms) },
-                    )
-                    Text(
-                        "Ketuk: jeda/putar · ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×",
-                        color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        SeekBar(
+                            pos, dur, Color.White, Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.75f), onSeek,
+                            onDrag = { f -> scrub(f) }, preview = { ms -> FramePreview(file, ms) },
+                        )
+                        Text(
+                            "Ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×",
+                            color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
             }
         }
@@ -678,4 +708,12 @@ private fun ListThumb(f: FItem, video: Boolean) {
         if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Icon(if (video) Icons.Rounded.Movie else Icons.Rounded.MusicNote, null, tint = p.ink3, modifier = Modifier.size(20.dp))
     }
+}
+/** Permukaan kaca gelap tembus pandang untuk kontrol pemutar (tanpa blur agar ringan). */
+@Composable
+private fun Glass(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape, content: @Composable () -> Unit) {
+    Box(
+        modifier.clip(shape).background(Color.White.copy(alpha = 0.14f)).border(0.5.dp, Color.White.copy(alpha = 0.12f), shape),
+        contentAlignment = Alignment.Center,
+    ) { content() }
 }

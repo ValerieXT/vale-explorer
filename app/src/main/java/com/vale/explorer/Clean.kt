@@ -52,6 +52,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.draw.scale
@@ -100,19 +105,19 @@ object Junk {
     )
     private val tmpExt = setOf("tmp", "temp", "log", "dmp", "chk")
 
-    suspend fun scan(ctx: Context, step: (String) -> Unit): List<JunkGroup> = withContext(Dispatchers.IO) {
+    suspend fun scan(ctx: Context, step: (String, Long) -> Unit): List<JunkGroup> = withContext(Dispatchers.IO) {
         val home = Fs.home
         val priv = Fs.viaRoot
         val out = ArrayList<JunkGroup>()
 
-        step("Memeriksa cache aplikasi")
+        step("Memeriksa cache aplikasi", out.sumOf { it.bytes })
         val own = listOfNotNull(ctx.cacheDir, ctx.externalCacheDir).map { d -> FItem("Vale Explorer", d.path, true, dirSize(d), d.lastModified()) }
         val others = if (priv) duList("$home/Android/data/*/cache").filter { it.size > 0 }
             .map { it.copy(name = it.path.removeSuffix("/cache").substringAfterLast('/')) } else emptyList()
         out += JunkGroup(JunkKind.CACHE, (own + others).filter { it.size > 0 }.sortedByDescending { it.size },
             if (priv) null else "Aktifkan Mode ADB atau Mode root untuk membersihkan cache semua aplikasi")
 
-        step("Mencari file sementara")
+        step("Mencari file sementara", out.sumOf { it.bytes })
         val sys = ArrayList<FItem>()
         fun walk(d: File, depth: Int) {
             val list = d.listFiles() ?: return
@@ -131,11 +136,11 @@ object Junk {
         walk(File(home), 0)
         out += JunkGroup(JunkKind.SYSTEM, sys.sortedByDescending { it.size })
 
-        step("Mencari sisa iklan")
+        step("Mencari sisa iklan", out.sumOf { it.bytes })
         out += JunkGroup(JunkKind.ADS, adDirs.map { File(home, it) }.filter { it.exists() }
             .map { FItem(it.path.removePrefix("$home/"), it.path, it.isDirectory, if (it.isDirectory) dirSize(it) else it.length(), it.lastModified()) })
 
-        step("Memeriksa sisa aplikasi")
+        step("Memeriksa sisa aplikasi", out.sumOf { it.bytes })
         val pm = ctx.packageManager
         val installed = runCatching { pm.getInstalledPackages(0).map { it.packageName }.toHashSet() }.getOrDefault(hashSetOf())
         val residue = if (priv && installed.isNotEmpty()) listOf("data", "obb").flatMap { sub ->
@@ -146,7 +151,7 @@ object Junk {
         } else emptyList()
         out += JunkGroup(JunkKind.RESIDUE, residue.sortedByDescending { it.size }, if (priv) null else "Butuh Mode ADB atau Mode root")
 
-        step("Memeriksa file APK")
+        step("Memeriksa file APK", out.sumOf { it.bytes })
         val ix = Catalog.get(force = true)
         val apks = Catalog.items(ix, Cat.APK).filter { f ->
             runCatching {
@@ -157,10 +162,10 @@ object Junk {
         }
         out += JunkGroup(JunkKind.APK, apks)
 
-        step("Mencari folder kosong")
+        step("Mencari folder kosong", out.sumOf { it.bytes })
         out += JunkGroup(JunkKind.EMPTY, ix.emptyDirs)
 
-        step("Memeriksa Sampah")
+        step("Memeriksa Sampah", out.sumOf { it.bytes })
         out += JunkGroup(JunkKind.TRASH, runCatching { Fs.list(Fs.trash).first }.getOrDefault(emptyList())
             .map { if (it.isDir) it.copy(size = runCatching { Fs.sizeOf(it.path) }.getOrDefault(0)) else it })
         out
@@ -207,7 +212,7 @@ object Junk {
 // ---------------- layar Pembersih ----------------
 
 private sealed interface CleanStage {
-    data class Scanning(val step: String) : CleanStage
+    data class Scanning(val steps: List<String>, val found: Long) : CleanStage
     data class Ready(val groups: List<JunkGroup>) : CleanStage
     data class Cleaning(val progress: Float, val freed: Long) : CleanStage
     data class Done(val freed: Long) : CleanStage
@@ -217,28 +222,36 @@ private sealed interface CleanStage {
 fun CleanerScreen(s: AppState) {
     val p = pal
     val scope = rememberCoroutineScope()
-    var stage by remember { mutableStateOf<CleanStage>(CleanStage.Scanning("Menyiapkan")) }
+    var stage by remember { mutableStateOf<CleanStage>(CleanStage.Scanning(emptyList(), 0)) }
     var found by remember { mutableLongStateOf(0L) }
     var run by remember { mutableStateOf(0) }
     LaunchedEffect(run) {
         found = 0
-        stage = CleanStage.Scanning("Menyiapkan")
+        stage = CleanStage.Scanning(emptyList(), 0)
         val t0 = System.currentTimeMillis()
-        val groups = Junk.scan(s.ctx) { msg -> scope.launch { stage = CleanStage.Scanning(msg) } }
+        val groups = Junk.scan(s.ctx) { msg, bytes ->
+            scope.launch { (stage as? CleanStage.Scanning)?.let { stage = CleanStage.Scanning(it.steps + msg, bytes) } }
+        }
+        (stage as? CleanStage.Scanning)?.let { stage = CleanStage.Scanning(it.steps + "Selesai memindai", groups.sumOf { g -> g.bytes }) }
         found = groups.sumOf { it.bytes }
-        delay((1600 - (System.currentTimeMillis() - t0)).coerceAtLeast(300))
+        delay((2200 - (System.currentTimeMillis() - t0)).coerceAtLeast(600))
         stage = CleanStage.Ready(groups)
     }
     SubScreen("Pembersih", { s.cleanerOpen = false }) {
         when (val st = stage) {
             is CleanStage.Scanning -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(48.dp))
-                ScanOrb(p.ok, spinning = true, progress = null) {
-                    Icon(Icons.Rounded.CleaningServices, null, tint = p.ok, modifier = Modifier.size(40.dp))
+                Spacer(Modifier.height(28.dp))
+                val shownBytes by animateFloatAsState(st.found.toFloat(), tween(600), label = "found")
+                CleanOrb(p.ok, scanning = true, progress = { 0f }) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(Fs.size(shownBytes.toLong()), fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = p.ink,
+                            style = TextStyle(fontFeatureSettings = "tnum"))
+                        Text("ditemukan", fontSize = 12.sp, color = p.ink3)
+                    }
                 }
-                Text("Memindai perangkat", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 28.dp))
-                AnimatedContent(st.step, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "step") {
-                    Text(it, fontSize = 14.sp, color = p.ink3, modifier = Modifier.padding(top = 6.dp))
+                Text("Memindai perangkat", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 20.dp))
+                Column(Modifier.padding(top = 20.dp).width(280.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    st.steps.forEachIndexed { i, msg -> key(msg) { StepRow(msg, done = i < st.steps.lastIndex || msg == "Selesai memindai", tint = p.ok) } }
                 }
             }
             is CleanStage.Ready -> CleanResults(s, st.groups) { groups ->
@@ -251,13 +264,13 @@ fun CleanerScreen(s: AppState) {
                 }
             }
             is CleanStage.Cleaning -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(48.dp))
-                val shown by animateFloatAsState(st.progress, tween(220), label = "clean")
-                ScanOrb(p.ok, spinning = false, progress = shown) {
-                    Text("${(shown * 100).toInt()}%", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = p.ink,
+                Spacer(Modifier.height(28.dp))
+                val shown by animateFloatAsState(st.progress, tween(350), label = "clean")
+                CleanOrb(p.ok, scanning = false, progress = { shown }) {
+                    Text("${(shown * 100).toInt()}%", fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = p.ink,
                         style = TextStyle(fontFeatureSettings = "tnum"))
                 }
-                Text("Membersihkan", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 28.dp))
+                Text("Membersihkan", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 20.dp))
                 Text("${Fs.size(st.freed)} dibebaskan", fontSize = 14.sp, color = p.ink3, modifier = Modifier.padding(top = 6.dp),
                     style = TextStyle(fontFeatureSettings = "tnum"))
             }
@@ -335,57 +348,135 @@ private fun CleanResults(s: AppState, groups: List<JunkGroup>, onClean: (List<Ju
     }
 }
 
-/**
- * Lingkaran pindai: cincin tipis dengan sapuan berputar saat memindai, atau busur kemajuan saat membersihkan.
- * Satu warna aksen, bergerak linear agar terasa seperti alat ukur.
- */
+/** Satu baris tahap pindai: masuk dengan geser + pudar, centang saat selesai. */
 @Composable
-fun ScanOrb(color: Color, spinning: Boolean, progress: Float?, size: Dp = 200.dp, center: @Composable () -> Unit) {
+private fun StepRow(msg: String, done: Boolean, tint: Color) {
     val p = pal
-    val inf = rememberInfiniteTransition(label = "orb")
-    val angle by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "a")
-    val breathe by inf.animateFloat(0.96f, 1.02f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "b")
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize().scale(if (spinning) breathe else 1f)) {
-            val w = 10.dp.toPx()
-            val inset = w / 2
-            val arcSize = Size(this.size.width - w, this.size.height - w)
-            drawCircle(color.copy(alpha = 0.10f), radius = this.size.minDimension / 2 - inset, style = Stroke(w))
-            if (spinning) rotate(angle) {
-                drawArc(
-                    Brush.sweepGradient(listOf(Color.Transparent, color.copy(alpha = 0.15f), color)),
-                    startAngle = 0f, sweepAngle = 300f, useCenter = false, topLeft = Offset(inset, inset), size = arcSize,
-                    style = Stroke(w, cap = StrokeCap.Round),
-                )
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, spring(0.8f, 380f)) }
+    Row(
+        Modifier.graphicsLayer { alpha = enter.value; translationY = (1 - enter.value) * 14.dp.toPx() },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            AnimatedContent(done, transitionSpec = { (fadeIn(tween(160)) + androidx.compose.animation.scaleIn(spring(0.5f, 500f), 0.4f)) togetherWith fadeOut(tween(100)) }, label = "step") { d ->
+                if (d) Box(Modifier.size(18.dp).clip(CircleShape).background(tint), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                } else androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = tint, strokeWidth = 2.dp)
             }
-            if (progress != null) drawArc(
-                color, -90f, 360f * progress, false, Offset(inset, inset), arcSize, style = Stroke(w, cap = StrokeCap.Round),
-            )
         }
-        Box(Modifier.size(size * 0.62f).clip(CircleShape).background(p.surface).border(0.5.dp, p.line, CircleShape), contentAlignment = Alignment.Center) {
-            center()
-        }
+        Text(msg, fontSize = 14.sp, color = if (done) p.ink2 else p.ink, modifier = Modifier.padding(start = 12.dp))
     }
 }
 
-/** Tanda selesai: centang memantul, dua gelombang melebar lalu hilang. */
+/**
+ * Bola pembersih. Pindai: gelombang radar berdenyut, komet bercahaya mengelilingi cincin, partikel mengorbit.
+ * Bersihkan: cairan bergelombang naik mengisi lingkaran sesuai kemajuan, partikel tersedot ke tengah.
+ * Semua nilai animasi dibaca di fase gambar, jadi tidak memicu komposisi ulang tiap frame.
+ */
+@Composable
+fun CleanOrb(color: Color, scanning: Boolean, progress: () -> Float, size: Dp = 240.dp, content: @Composable () -> Unit) {
+    val p = pal
+    val inf = rememberInfiniteTransition(label = "orb")
+    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "t")
+    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "spin")
+    val wave by inf.animateFloat(0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "wave")
+    val seeds = remember { List(14) { i -> Triple(0.62f + (i * 37 % 29) / 100f, 0.4f + (i * 53 % 61) / 100f, i * 360f / 14) } }
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = this.size.minDimension / 2
+            val c = center
+            val ring = r * 0.80f
+            val inner = r * 0.62f
+            // Gelombang radar (pindai) atau cincin kemajuan (bersihkan).
+            if (scanning) for (k in 0..2) {
+                val ph = (t + k / 3f) % 1f
+                drawCircle(color.copy(alpha = (1 - ph) * 0.30f), inner + (r - inner) * ph, c, style = Stroke(1.5.dp.toPx()))
+            }
+            drawCircle(color.copy(alpha = 0.12f), ring, c, style = Stroke(6.dp.toPx()))
+            if (scanning) rotate(spin, c) {
+                drawArc(
+                    Brush.sweepGradient(0f to Color.Transparent, 0.7f to color.copy(alpha = 0.15f), 1f to color, center = c),
+                    0f, 359f, false, Offset(c.x - ring, c.y - ring), Size(ring * 2, ring * 2), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round),
+                )
+                val head = Offset(c.x + ring, c.y)
+                drawCircle(color.copy(alpha = 0.25f), 12.dp.toPx(), head)
+                drawCircle(color, 5.dp.toPx(), head)
+            } else {
+                drawArc(color, -90f, 360f * progress(), false, Offset(c.x - ring, c.y - ring), Size(ring * 2, ring * 2),
+                    style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
+            }
+            // Partikel: mengorbit saat pindai, tersedot ke tengah saat bersihkan.
+            seeds.forEach { (rad, speed, base) ->
+                if (scanning) {
+                    val a = Math.toRadians((base + t * 360f * speed * 2f).toDouble())
+                    val d = r * rad + (r * 0.06f) * kotlin.math.sin(t * 6.28f * speed * 3f)
+                    val twinkle = 0.35f + 0.65f * kotlin.math.abs(kotlin.math.sin(t * 6.28f * 2 + base))
+                    drawCircle(color.copy(alpha = 0.55f * twinkle), 2.6.dp.toPx(),
+                        Offset(c.x + (kotlin.math.cos(a) * d).toFloat(), c.y + (kotlin.math.sin(a) * d).toFloat()))
+                } else {
+                    val ph = (t * (1 + speed) + base / 360f) % 1f
+                    val a = Math.toRadians((base + ph * 90f).toDouble())
+                    val d = r * (1f - ph * 0.42f)
+                    drawCircle(color.copy(alpha = (1 - ph) * 0.8f), (3.2f * (1 - ph * 0.6f)).dp.toPx(),
+                        Offset(c.x + (kotlin.math.cos(a) * d).toFloat(), c.y + (kotlin.math.sin(a) * d).toFloat()))
+                }
+            }
+            // Isi tengah: piringan permukaan; saat bersihkan berisi cairan bergelombang yang naik.
+            drawCircle(p.surface, inner, c)
+            if (!scanning) {
+                val level = c.y + inner - 2 * inner * progress().coerceIn(0f, 1f)
+                val clip = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, inner)) }
+                clipPath(clip) {
+                    listOf(0f to 0.30f, 1.6f to 0.55f).forEach { (shift, alpha) ->
+                        val path = Path().apply {
+                            moveTo(c.x - inner, c.y + inner)
+                            var x = c.x - inner
+                            while (x <= c.x + inner) {
+                                val y = level + kotlin.math.sin((x - c.x) / inner * 3.1f + wave + shift) * 6.dp.toPx()
+                                lineTo(x, y); x += 4f
+                            }
+                            lineTo(c.x + inner, c.y + inner); close()
+                        }
+                        drawPath(path, color.copy(alpha = alpha))
+                    }
+                }
+            } else {
+                drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.10f + 0.06f * kotlin.math.sin(t * 6.28f)), Color.Transparent), c, inner), inner, c)
+            }
+            drawCircle(p.line, inner, c, style = Stroke(0.5.dp.toPx()))
+        }
+        content()
+    }
+}
+
+/** Selesai: lingkaran memantul, centang tergambar garis demi garis, partikel memercik keluar. */
 @Composable
 fun DoneBurst(color: Color) {
-    val ring = remember { Animatable(0f) }
-    val pop = remember { Animatable(0.4f) }
+    val pop = remember { Animatable(0.3f) }
+    val draw = remember { Animatable(0f) }
+    val burst = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        launch { ring.animateTo(1f, tween(900)) }
-        pop.animateTo(1f, spring(0.45f, 400f))
+        launch { burst.animateTo(1f, tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
+        pop.animateTo(1f, spring(0.45f, 420f))
+        draw.animateTo(1f, tween(380))
     }
-    Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            listOf(0f, 0.25f).forEach { lag ->
-                val t = ((ring.value - lag) / (1 - lag)).coerceIn(0f, 1f)
-                if (t > 0f) drawCircle(color.copy(alpha = (1 - t) * 0.35f), radius = size.minDimension / 2 * (0.5f + 0.5f * t), style = Stroke(3.dp.toPx()))
-            }
+    Canvas(Modifier.size(240.dp)) {
+        val c = center
+        val r = 56.dp.toPx()
+        for (i in 0 until 16) {
+            val a = Math.toRadians(i * 22.5 + 8)
+            val d = r + burst.value * 72.dp.toPx() * (0.7f + (i % 3) * 0.15f)
+            drawCircle(color.copy(alpha = (1 - burst.value) * 0.9f), (4 - (i % 2)).dp.toPx() * (1 - burst.value * 0.5f),
+                Offset(c.x + (kotlin.math.cos(a) * d).toFloat(), c.y + (kotlin.math.sin(a) * d).toFloat()))
         }
-        Box(Modifier.size(104.dp).scale(pop.value).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(52.dp))
+        drawCircle(color.copy(alpha = (1 - burst.value) * 0.35f), r + burst.value * 60.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+        drawCircle(color, r * pop.value, c)
+        val check = Path().apply {
+            moveTo(c.x - r * 0.42f, c.y + r * 0.02f); lineTo(c.x - r * 0.10f, c.y + r * 0.34f); lineTo(c.x + r * 0.45f, c.y - r * 0.30f)
         }
+        val seg = Path()
+        androidx.compose.ui.graphics.PathMeasure().apply { setPath(check, false); getSegment(0f, length * draw.value, seg, true) }
+        drawPath(seg, Color.White, style = Stroke(7.dp.toPx(), cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
     }
 }

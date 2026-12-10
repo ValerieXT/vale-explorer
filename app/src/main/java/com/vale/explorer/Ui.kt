@@ -306,8 +306,9 @@ private fun SortMenu(s: AppState) {
         IconBtn(Icons.Rounded.SwapVert, "Urutkan") { s.sortOpen = true }
         Menu(s.sortOpen, { s.sortOpen = false }) {
             SortBy.entries.forEach { by ->
-                MenuItem(by.label, if (s.sortBy == by) (if (s.sortAsc) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward) else null) {
-                    s.setSort(by); s.sortOpen = false
+                val (cur, asc) = s.sortOf(s.tab.path)
+                MenuItem(by.label, if (cur == by) (if (asc) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward) else null) {
+                    s.setSort(s.tab.path, by); s.sortOpen = false
                 }
             }
             HorizontalDivider(color = pal.line)
@@ -376,7 +377,8 @@ private fun SearchField(s: AppState, t: Tab) {
 @Composable
 private fun Folder(s: AppState, t: Tab, path: String) {
     val l = t.listings[path]
-    val items = remember(l, s.showHidden, s.sortBy, s.sortAsc) { l?.let { s.arrange(it.items) } }
+    val sort = s.sortOf(path)
+    val items = remember(l, s.showHidden, sort) { l?.let { s.arrange(it.items, path) } }
     PullToRefreshBox(isRefreshing = t.refreshing && l != null, onRefresh = { s.load(t, path) }, modifier = Modifier.fillMaxSize()) {
         when {
             l == null || items == null -> Spinner()

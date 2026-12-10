@@ -106,8 +106,15 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     val tab: Tab get() = tabs[cur.coerceIn(0, tabs.lastIndex)]
 
     var showHidden by mutableStateOf(prefs.getBoolean("hidden", false)); private set
-    var sortBy by mutableStateOf(runCatching { SortBy.valueOf(prefs.getString("sort", "NAME")!!) }.getOrDefault(SortBy.NAME)); private set
-    var sortAsc by mutableStateOf(prefs.getBoolean("asc", true)); private set
+    // Urutan disimpan per lokasi: mengubahnya di satu folder tidak memengaruhi subfolder atau folder lain.
+    private val sortPrefs = act.getSharedPreferences("sort", Context.MODE_PRIVATE)
+    private val sorts = mutableStateMapOf<String, Pair<SortBy, Boolean>>()
+    fun sortOf(path: String?): Pair<SortBy, Boolean> {
+        val k = path ?: "~"
+        return sorts[k] ?: sortPrefs.getString(k, null)?.split(':')?.let { v ->
+            runCatching { SortBy.valueOf(v[0]) to (v.getOrNull(1) == "1") }.getOrNull()
+        } ?: (SortBy.NAME to true)
+    }
     var priv by mutableStateOf(Priv.NONE); private set
     val rootMode get() = priv == Priv.ROOT
     val adbMode get() = priv == Priv.ADB
@@ -211,9 +218,12 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var viewMode by mutableStateOf(runCatching { ViewMode.valueOf(prefs.getString("view", "LIST")!!) }.getOrDefault(ViewMode.LIST)); private set
     fun chooseView(v: ViewMode) { viewMode = v; prefs.edit().putString("view", v.name).apply() }
     fun toggleHidden() { showHidden = !showHidden; prefs.edit().putBoolean("hidden", showHidden).apply() }
-    fun setSort(by: SortBy) {
-        if (sortBy == by) sortAsc = !sortAsc else { sortBy = by; sortAsc = by == SortBy.NAME || by == SortBy.TYPE }
-        prefs.edit().putString("sort", sortBy.name).putBoolean("asc", sortAsc).apply()
+    fun setSort(path: String?, by: SortBy) {
+        val (cur, asc) = sortOf(path)
+        val next = if (cur == by) by to !asc else by to (by == SortBy.NAME || by == SortBy.TYPE)
+        val k = path ?: "~"
+        sorts[k] = next
+        sortPrefs.edit().putString(k, "${next.first.name}:${if (next.second) 1 else 0}").apply()
     }
     fun setAutoUpdate(on: Boolean) { autoUpd = on; prefs.edit().putBoolean("upd_auto", on).apply() }
 
@@ -386,7 +396,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
             // Ringkasan Download dan Sampah, lalu jumlah per kategori dari indeks seluruh penyimpanan.
             val paths = listOf("${Fs.home}/${Environment.DIRECTORY_DOWNLOADS}", Fs.trash)
             folderStats = withContext(Dispatchers.IO) { paths.associateWith { Fs.summary(it) } }
-            if (hasAccess) catCounts = Catalog.counts(Catalog.get())
+            if (hasAccess) catCounts = Catalog.counts(Catalog.get(maxAgeMs = 300_000))
         }
     }
 
@@ -399,7 +409,8 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var cleanerOpen by mutableStateOf(false)
     var analysisOpen by mutableStateOf(false)
 
-    fun arrange(items: List<FItem>): List<FItem> {
+    fun arrange(items: List<FItem>, path: String?): List<FItem> {
+        val (sortBy, sortAsc) = sortOf(path)
         val v = if (showHidden) items else items.filterNot { it.hidden }
         val by: Comparator<FItem> = when (sortBy) {
             SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -433,13 +444,13 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     fun toggle(t: Tab, f: FItem) { if (t.selected.remove(f.path) == null) t.selected[f.path] = f }
 
     fun selectAll(t: Tab) {
-        val items = t.results ?: t.path?.let { t.listings[it] }?.items?.let(::arrange) ?: return
+        val items = t.results ?: t.path?.let { p -> t.listings[p]?.items?.let { arrange(it, p) } } ?: return
         if (t.selected.size == items.size) t.selected.clear() else items.forEach { t.selected[it.path] = it }
     }
 
     fun open(t: Tab, f: FItem) {
         if (f.isDir) return go(t, f.path)
-        val siblings = t.results ?: t.path?.let { t.listings[it]?.items }?.let(::arrange) ?: listOf(f)
+        val siblings = t.results ?: t.path?.let { p -> t.listings[p]?.items?.let { arrange(it, p) } } ?: listOf(f)
         openFile(f, siblings)
     }
 
