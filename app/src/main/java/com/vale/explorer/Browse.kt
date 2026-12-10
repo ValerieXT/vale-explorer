@@ -33,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -143,7 +142,7 @@ private fun FileTile(s: AppState, t: Tab, f: FItem, large: Boolean) {
             else Icon(kindIcon(k), null, tint = if (k == Kind.DIR) p.accent else p.ink2, modifier = Modifier.size(if (large) 48.dp else 34.dp))
             if (selMode) Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { CheckDot(on) }
         }
-        Text(
+        RawText(
             f.name, fontSize = 12.sp, lineHeight = 15.sp, color = p.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
         )

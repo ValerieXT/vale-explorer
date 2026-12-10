@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -217,6 +216,11 @@ fun SettingsScreen(s: AppState) {
             SectionLabel("Tampilan")
             Group {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Bahasa", fontSize = 15.sp, color = p.ink, modifier = Modifier.weight(1f))
+                    Segmented(listOf("Otomatis", "Indonesia", "English"), s.lang.ordinal, Modifier.width(240.dp)) { s.chooseLang(Lang.entries[it]) }
+                }
+                Hairline()
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tema", fontSize = 15.sp, color = p.ink, modifier = Modifier.weight(1f))
                     Segmented(Theme.entries.map { it.label }, s.theme.ordinal, Modifier.width(228.dp)) { s.chooseTheme(Theme.entries[it]) }
                 }
@@ -293,7 +297,7 @@ private fun StorageCard(s: AppState, t: Tab, v: Vol) {
     val other = (used - m.sum()).coerceAtLeast(0)
     val segs = listOf(
         Triple("Foto", m[0], p.photo), Triple("Video", m[1], p.video),
-        Triple("Audio", m[2], p.audio), Triple("Lainnya", other, p.ink3),
+        Triple("Audio", m[2], p.audio), Triple("Lain-lain", other, p.ink3),
     )
     val grow = remember(v.path) { Animatable(0f) }
     LaunchedEffect(v.path) { grow.animateTo(1f, tween(700, easing = easeOut)) }

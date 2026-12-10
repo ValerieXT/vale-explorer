@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -391,7 +390,7 @@ private fun VideoUi(
                 ) {
                     IconBtn(Icons.Rounded.ArrowBackIosNew, "Tutup", tint = Color.White, size = 20, onClick = onClose)
                     Column(Modifier.weight(1f)) {
-                        Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        RawText(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(sub, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                     }
                     Box {
@@ -653,7 +652,7 @@ private fun PlaylistPanel(open: Boolean, items: List<FItem>, current: Int, video
                         ) {
                             ListThumb(f, video)
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(f.name, fontSize = 14.sp, color = if (on) p.accentInk else p.ink, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                RawText(f.name, fontSize = 14.sp, color = if (on) p.accentInk else p.ink, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(Fs.size(f.size), fontSize = 12.sp, color = p.ink3)
                             }
                             if (on) Icon(Icons.Rounded.GraphicEq, "Sedang diputar", tint = p.accent, modifier = Modifier.size(18.dp))

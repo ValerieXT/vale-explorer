@@ -28,7 +28,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -72,7 +71,7 @@ fun ArchiveViewer(s: AppState, f: FItem) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(Icons.Rounded.Close, "Tutup") { s.archive = null }
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RawText(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     h?.let { a ->
                         val files = a.entries.filter { !it.isDir }
@@ -120,7 +119,7 @@ fun ArchiveViewer(s: AppState, f: FItem) {
                                 ) { Icon(kindIcon(k), null, tint = if (n.isDir) p.accent else p.ink2, modifier = Modifier.size(20.dp)) }
                                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(n.name, fontSize = 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        RawText(n.name, fontSize = 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         if (n.entry?.encrypted == true) Icon(Icons.Rounded.Lock, "Terkunci", tint = p.ink3, modifier = Modifier.padding(start = 6.dp).size(14.dp))
                                     }
                                     n.entry?.takeIf { !n.isDir }?.let { e ->

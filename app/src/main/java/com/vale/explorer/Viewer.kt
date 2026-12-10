@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,7 +60,7 @@ fun TextViewer(s: AppState, f: FItem) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(Icons.Rounded.Close, "Tutup") { s.viewer = null }
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RawText(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     Fs.size(f.size) + (if (cut) " · hanya 512 KB pertama" else "") + (if (edit) " · mode ubah" else ""),
                     fontSize = 12.sp, color = p.ink3, maxLines = 1,

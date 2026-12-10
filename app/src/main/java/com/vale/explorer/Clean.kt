@@ -41,7 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -317,7 +316,7 @@ private fun CleanResults(s: AppState, groups: List<JunkGroup>, onClean: (List<Ju
                             Text(g.kind.desc, fontSize = 12.sp, color = p.ink2, lineHeight = 16.sp, modifier = Modifier.padding(bottom = 6.dp))
                             g.items.take(40).forEach { f ->
                                 Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(f.name, fontSize = 12.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    RawText(f.name, fontSize = 12.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     Text(Fs.size(f.size), fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(start = 8.dp))
                                 }
                             }

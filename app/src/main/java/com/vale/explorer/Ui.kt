@@ -55,7 +55,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -449,7 +448,7 @@ fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false, compact: B
         ) {
             FileIcon(f, if (compact) 28.dp else 40.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(f.name, fontSize = if (compact) 14.sp else 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RawText(f.name, fontSize = if (compact) 14.sp else 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!compact) Text(
                     if (showPath) Fs.parent(f.path) ?: "/" else meta(f), fontSize = 12.sp, color = p.ink3,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -691,7 +690,7 @@ private fun Dialogs(s: AppState) {
             AlertDialog(
                 onDismissRequest = { s.dialog = null },
                 shape = RoundedCornerShape(20.dp),
-                title = { Text(f.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                title = { RawText(f.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         PropRow("Lokasi", Fs.parent(f.path) ?: "/", mono = true)

@@ -134,7 +134,7 @@ object Fs {
                 all++
                 when (kindOf(it.extension.lowercase())) { Kind.IMAGE -> img++; Kind.VIDEO -> vid++; Kind.AUDIO -> aud++; else -> Unit }
             }
-        val n = { v: Int -> String.format(Locale("id"), "%,d", v) }
+        val n = { v: Int -> String.format(I18n.locale, "%,d", v) }
         return when {
             all == 0 -> "Kosong"
             img + vid > 0 && (img + vid) * 2 >= all -> listOfNotNull(
@@ -431,11 +431,11 @@ object Fs {
         var v = b / 1024.0
         var i = 0
         while (v >= 1024 && i < u.lastIndex) { v /= 1024; i++ }
-        return String.format(Locale("id"), if (v >= 100) "%.0f %s" else "%.1f %s", v, u[i])
+        return String.format(I18n.locale, if (v >= 100) "%.0f %s" else "%.1f %s", v, u[i])
     }
 
-    private val dateFmt = SimpleDateFormat("d MMM yyyy HH.mm", Locale("id"))
-    fun date(ms: Long): String = if (ms <= 0) "-" else synchronized(dateFmt) { dateFmt.format(Date(ms)) }
+    fun date(ms: Long): String = if (ms <= 0) "-"
+        else SimpleDateFormat(if (I18n.active == Lang.ID) "d MMM yyyy HH.mm" else "d MMM yyyy HH:mm", I18n.locale).format(Date(ms))
 }
 
 /** Thumbnail foto/video, disimpan di memori (maks 160 gambar kecil). */

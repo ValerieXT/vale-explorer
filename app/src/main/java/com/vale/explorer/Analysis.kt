@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -191,7 +190,7 @@ private fun Overview(s: AppState, r: Report, open: (Detail) -> Unit) {
                         r.byCat.filter { it.second > 0 }.take(7).forEach { (c, b) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(c?.let { catTint(it, p) } ?: p.ink3))
-                                Text(c?.label ?: "Lainnya", fontSize = 12.sp, color = p.ink2, modifier = Modifier.padding(start = 6.dp).width(84.dp), maxLines = 1)
+                                Text(c?.label ?: "Lain-lain", fontSize = 12.sp, color = p.ink2, modifier = Modifier.padding(start = 6.dp).width(84.dp), maxLines = 1)
                                 Text(Fs.size(b), fontSize = 12.sp, color = p.ink3, style = TextStyle(fontFeatureSettings = "tnum"))
                             }
                         }
@@ -295,7 +294,7 @@ private fun PickRow(s: AppState, f: FItem, picked: MutableMap<String, FItem>, fo
     ) {
         FileIcon(f)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(f.name, fontSize = 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            RawText(f.name, fontSize = 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 (if (f.size > 0 || !f.isDir) Fs.size(f.size) + " · " else "") + (Fs.parent(f.path)?.removePrefix(Fs.home)?.ifEmpty { "/" } ?: "/"),
                 fontSize = 12.sp, color = p.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Default,

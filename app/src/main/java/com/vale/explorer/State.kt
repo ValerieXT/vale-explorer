@@ -205,6 +205,9 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     // ---------- pengaturan ----------
 
+    var lang by mutableStateOf(runCatching { Lang.valueOf(prefs.getString("lang", "AUTO")!!) }.getOrDefault(Lang.AUTO)); private set
+    fun chooseLang(l: Lang) { lang = l; I18n.active = I18n.resolve(l); prefs.edit().putString("lang", l.name).apply() }
+    private val langInit = run { I18n.active = I18n.resolve(lang) }
     var viewMode by mutableStateOf(runCatching { ViewMode.valueOf(prefs.getString("view", "LIST")!!) }.getOrDefault(ViewMode.LIST)); private set
     fun chooseView(v: ViewMode) { viewMode = v; prefs.edit().putString("view", v.name).apply() }
     fun toggleHidden() { showHidden = !showHidden; prefs.edit().putBoolean("hidden", showHidden).apply() }
@@ -743,5 +746,5 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     fun openUrl(url: String) = runCatching { act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
 
-    fun toast(m: String) = Toast.makeText(act, m, Toast.LENGTH_SHORT).show()
+    fun toast(m: String) = Toast.makeText(act, tr(m), Toast.LENGTH_SHORT).show()
 }
