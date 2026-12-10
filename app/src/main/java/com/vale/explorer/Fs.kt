@@ -440,13 +440,16 @@ object Fs {
 
 /** Thumbnail foto/video, disimpan di memori (maks 160 gambar kecil). */
 object Thumbs {
-    private val cache = LruCache<String, Bitmap>(160)
+    // Dibatasi per byte: thumbnail cukup tajam untuk mode kisi tanpa menghabiskan memori.
+    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt().coerceAtMost(64 shl 20)) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
     fun peek(path: String): Bitmap? = cache.get(path)
 
     fun load(f: FItem): Bitmap? = cache.get(f.path) ?: runCatching {
         val file = File(f.path)
         if (!file.canRead()) return null
-        val sz = Size(144, 144)
+        val sz = Size(320, 320)
         val b = if (Build.VERSION.SDK_INT >= 29) {
             if (f.kind == Kind.VIDEO) ThumbnailUtils.createVideoThumbnail(file, sz, null)
             else ThumbnailUtils.createImageThumbnail(file, sz, null)
@@ -457,7 +460,7 @@ object Thumbs {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, o)
             var s = 1
-            while (o.outWidth / (s * 2) >= 144 && o.outHeight / (s * 2) >= 144) s *= 2
+            while (o.outWidth / (s * 2) >= 320 && o.outHeight / (s * 2) >= 320) s *= 2
             BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = s })
         }
         b?.also { cache.put(f.path, it) }

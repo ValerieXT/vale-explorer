@@ -90,7 +90,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val thumbIo = Dispatchers.IO.limitedParallelism(4)
+internal val thumbIo = Dispatchers.IO.limitedParallelism(4)
 
 @Composable
 fun ExplorerApp(s: AppState) {
@@ -291,6 +291,10 @@ private fun SortMenu(s: AppState) {
                 }
             }
             HorizontalDivider(color = pal.line)
+            ViewMode.entries.forEach { v ->
+                MenuItem(v.label, if (s.viewMode == v) Icons.Rounded.Check else null) { s.chooseView(v); s.sortOpen = false }
+            }
+            HorizontalDivider(color = pal.line)
             MenuItem("Tampilkan tersembunyi", if (s.showHidden) Icons.Rounded.Check else null) { s.toggleHidden(); s.sortOpen = false }
         }
     }
@@ -356,18 +360,22 @@ private fun Folder(s: AppState, t: Tab, path: String) {
                 Crumbs(s, t, path)
                 ErrorState(s, l.error)
             }
-            else -> LazyColumn(Modifier.fillMaxSize(), state = t.listState(path), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item(key = "crumbs") { Crumbs(s, t, path) }
-                if (items.isEmpty()) item(key = "empty") { Empty(if (l.items.isEmpty()) "Folder kosong" else "Hanya berisi file tersembunyi") }
-                items(items, key = { it.path }) { FileRow(s, t, it) }
-                if (items.isNotEmpty()) item(key = "count") {
+            else -> FileList(
+                s, t, items, t.listState(path), t.gridState(path),
+                header = {
+                    Column {
+                        Crumbs(s, t, path)
+                        if (items.isEmpty()) Empty(if (l.items.isEmpty()) "Folder kosong" else "Hanya berisi file tersembunyi")
+                    }
+                },
+                footer = if (items.isEmpty()) null else ({
                     val dirs = items.count { it.isDir }
                     Text(
                         "$dirs folder · ${items.size - dirs} file", fontSize = 12.sp, color = pal.ink3,
                         modifier = Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
-                }
-            }
+                }),
+            )
         }
     }
 }
@@ -400,7 +408,7 @@ private fun Crumbs(s: AppState, t: Tab, path: String) {
 }
 
 @Composable
-fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false) {
+fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false, compact: Boolean = false) {
     val p = pal
     val hap = LocalHapticFeedback.current
     val selMode = t.selected.isNotEmpty()
@@ -411,41 +419,42 @@ fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false) {
                 .rowPress(on, onLong = { hap.performHapticFeedback(HapticFeedbackType.LongPress); s.toggle(t, f) }) {
                     if (selMode) s.toggle(t, f) else s.open(t, f)
                 }
-                .height(60.dp).padding(start = 16.dp, end = 14.dp),
+                .height(if (compact) 44.dp else 60.dp).padding(start = 16.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FileIcon(f)
+            FileIcon(f, if (compact) 28.dp else 40.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(f.name, fontSize = 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
+                Text(f.name, fontSize = if (compact) 14.sp else 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!compact) Text(
                     if (showPath) Fs.parent(f.path) ?: "/" else meta(f), fontSize = 12.sp, color = p.ink3,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (compact && !f.isDir && !selMode) Text(Fs.size(f.size), fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(start = 8.dp))
             AnimatedVisibility(selMode, enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.8f), exit = fadeOut(tween(100))) {
                 CheckDot(on)
             }
         }
-        Box(Modifier.padding(start = 68.dp).fillMaxWidth().height(0.5.dp).background(p.line))
+        Box(Modifier.padding(start = if (compact) 56.dp else 68.dp).fillMaxWidth().height(0.5.dp).background(p.line))
     }
 }
 
 private fun meta(f: FItem) = if (f.isDir) Fs.date(f.modified) else "${Fs.size(f.size)} · ${Fs.date(f.modified)}"
 
 @Composable
-private fun FileIcon(f: FItem) {
+private fun FileIcon(f: FItem, size: androidx.compose.ui.unit.Dp = 40.dp) {
     val p = pal
     val k = f.kind
     val thumb by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
         if (value == null && (k == Kind.IMAGE || k == Kind.VIDEO)) value = withContext(thumbIo) { Thumbs.load(f) }?.asImageBitmap()
     }
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(if (k == Kind.DIR) p.accent.copy(alpha = 0.13f) else p.surface2),
+        Modifier.size(size).clip(RoundedCornerShape(size / 4)).background(if (k == Kind.DIR) p.accent.copy(alpha = 0.13f) else p.surface2),
         contentAlignment = Alignment.Center,
     ) {
         val b = thumb
         if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        else Icon(kindIcon(k), null, tint = if (k == Kind.DIR) p.accent else p.ink2, modifier = Modifier.size(20.dp))
+        else Icon(kindIcon(k), null, tint = if (k == Kind.DIR) p.accent else p.ink2, modifier = Modifier.size(size / 2))
     }
 }
 
@@ -463,7 +472,7 @@ fun kindIcon(k: Kind): ImageVector = when (k) {
 }
 
 @Composable
-private fun CheckDot(on: Boolean) {
+internal fun CheckDot(on: Boolean) {
     val p = pal
     Box(
         Modifier.size(22.dp).clip(CircleShape)

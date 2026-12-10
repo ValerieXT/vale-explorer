@@ -1,0 +1,196 @@
+package com.vale.explorer
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/** Cara isi folder ditampilkan, seperti pilihan Tampilan di Windows Explorer. */
+enum class ViewMode(val label: String, val grid: Boolean) {
+    LIST("Daftar", false), COMPACT("Ringkas", false), GRID("Kisi", true), LARGE("Ikon besar", true)
+}
+
+/**
+ * Daftar file dengan mode tampilan dan pegangan gulir cepat. [header] dan [footer] memenuhi satu baris penuh.
+ * Dipakai folder biasa dan tampilan kategori.
+ */
+@Composable
+fun FileList(
+    s: AppState, t: Tab, items: List<FItem>, list: LazyListState, grid: LazyGridState,
+    showPath: Boolean = false,
+    header: @Composable () -> Unit = {}, footer: (@Composable () -> Unit)? = null,
+) {
+    val mode = s.viewMode
+    Box(Modifier.fillMaxSize()) {
+        if (mode.grid) {
+            LazyVerticalGrid(
+                GridCells.Adaptive(if (mode == ViewMode.LARGE) 156.dp else 100.dp), Modifier.fillMaxSize(), grid,
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
+                items(items, key = { it.path }) { FileTile(s, t, it, mode == ViewMode.LARGE) }
+                if (footer != null) item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
+            }
+            val total by remember(grid) { derivedStateOf { grid.layoutInfo.totalItemsCount } }
+            val shown by remember(grid) { derivedStateOf { grid.layoutInfo.visibleItemsInfo.size } }
+            val first by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex } }
+            FastScroller(total, shown, first, grid.isScrollInProgress, Modifier.align(Alignment.TopEnd)) { grid.scrollToItem(it) }
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 96.dp)) {
+                item(key = "header") { header() }
+                rows(s, t, items, mode == ViewMode.COMPACT, showPath)
+                if (footer != null) item(key = "footer") { footer() }
+            }
+            val total by remember(list) { derivedStateOf { list.layoutInfo.totalItemsCount } }
+            val shown by remember(list) { derivedStateOf { list.layoutInfo.visibleItemsInfo.size } }
+            val first by remember(list) { derivedStateOf { list.firstVisibleItemIndex } }
+            FastScroller(total, shown, first, list.isScrollInProgress, Modifier.align(Alignment.TopEnd)) { list.scrollToItem(it) }
+        }
+    }
+}
+
+private fun LazyListScope.rows(s: AppState, t: Tab, items: List<FItem>, compact: Boolean, showPath: Boolean) =
+    items(items, key = { it.path }) { FileRow(s, t, it, showPath, compact) }
+
+/** Kotak file untuk mode kisi: gambar pratinjau besar, nama dua baris. */
+@Composable
+private fun FileTile(s: AppState, t: Tab, f: FItem, large: Boolean) {
+    val p = pal
+    val hap = LocalHapticFeedback.current
+    val selMode = t.selected.isNotEmpty()
+    val on = t.selected.containsKey(f.path)
+    val k = f.kind
+    val thumb by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
+        if (value == null && (k == Kind.IMAGE || k == Kind.VIDEO)) value = withContext(thumbIo) { Thumbs.load(f) }?.asImageBitmap()
+    }
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .rowPress(on, onLong = { hap.performHapticFeedback(HapticFeedbackType.LongPress); s.toggle(t, f) }) {
+                if (selMode) s.toggle(t, f) else s.open(t, f)
+            }
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+                .background(if (k == Kind.DIR) p.accent.copy(alpha = 0.13f) else p.surface2),
+            contentAlignment = Alignment.Center,
+        ) {
+            val b = thumb
+            if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else Icon(kindIcon(k), null, tint = if (k == Kind.DIR) p.accent else p.ink2, modifier = Modifier.size(if (large) 48.dp else 34.dp))
+            if (selMode) Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { CheckDot(on) }
+        }
+        Text(
+            f.name, fontSize = 12.sp, lineHeight = 15.sp, color = p.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
+        )
+        if (large) Text(if (f.isDir) Fs.date(f.modified) else Fs.size(f.size), fontSize = 11.sp, color = p.ink3, maxLines = 1)
+    }
+}
+
+/**
+ * Pegangan gulir cepat di tepi kanan: muncul saat menggulir, seret untuk melompat ke mana saja (paling atas/bawah).
+ * Hanya tampil kalau isi lebih dari dua layar.
+ */
+@Composable
+fun FastScroller(total: Int, shown: Int, first: Int, scrolling: Boolean, modifier: Modifier, scrollTo: suspend (Int) -> Unit) {
+    if (shown == 0 || total <= shown * 2) return
+    val p = pal
+    val scope = rememberCoroutineScope()
+    var dragging by remember { mutableStateOf(false) }
+    var dragFrac by remember { mutableFloatStateOf(0f) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(scrolling, dragging) { if (scrolling || dragging) visible = true else { delay(2500); visible = false } }
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(if (visible) 120 else 300), label = "scroller")
+    val span = (total - shown).coerceAtLeast(1)
+    val frac = if (dragging) dragFrac else first.toFloat() / span
+    val cur by rememberUpdatedState(frac)
+    val spanNow by rememberUpdatedState(span)
+    if (alpha == 0f) return
+    BoxWithConstraints(modifier.fillMaxHeight().padding(top = 8.dp, bottom = 88.dp).width(40.dp)) {
+        val thumbH = with(LocalDensity.current) { 48.dp.toPx() }
+        val track = (constraints.maxHeight - thumbH).coerceAtLeast(1f)
+        val trackNow by rememberUpdatedState(track)
+        Box(
+            Modifier.offset { IntOffset(0, (track * frac.coerceIn(0f, 1f)).roundToInt()) }
+                .align(Alignment.TopEnd).padding(end = 4.dp).size(30.dp, 48.dp)
+                .graphicsLayer { this.alpha = alpha }
+                .clip(RoundedCornerShape(15.dp)).background(if (dragging) p.accent else p.surface)
+                .border(0.5.dp, p.line, RoundedCornerShape(15.dp))
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragging = true; dragFrac = cur.coerceIn(0f, 1f) },
+                        onDragEnd = { dragging = false }, onDragCancel = { dragging = false },
+                    ) { ch, dy ->
+                        ch.consume()
+                        dragFrac = (dragFrac + dy / trackNow).coerceIn(0f, 1f)
+                        val target = (dragFrac * spanNow).roundToInt()
+                        scope.launch { scrollTo(target) }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Rounded.UnfoldMore, "Gulir cepat", tint = if (dragging) p.onAccent else p.ink2, modifier = Modifier.size(18.dp)) }
+    }
+}

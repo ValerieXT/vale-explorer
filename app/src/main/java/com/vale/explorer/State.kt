@@ -14,6 +14,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -70,7 +71,11 @@ class Tab(start: String?) {
     var results by mutableStateOf<List<FItem>?>(null)
     var searching by mutableStateOf(false)
     private val scroll = HashMap<String?, LazyListState>()
+    private val gridScroll = HashMap<String?, LazyGridState>()
     fun listState(p: String?) = scroll.getOrPut(p) { LazyListState() }
+    fun gridState(p: String?) = gridScroll.getOrPut(p) { LazyGridState() }
+    /** Masuk ke folder selalu mulai dari atas; posisi hanya diingat saat kembali. */
+    fun resetScroll(p: String?) { scroll.remove(p); gridScroll.remove(p) }
     val title: String get() = path?.let { Fs.label(it) } ?: "Beranda"
 
     companion object { private var seq = 0 }
@@ -194,6 +199,8 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     // ---------- pengaturan ----------
 
+    var viewMode by mutableStateOf(runCatching { ViewMode.valueOf(prefs.getString("view", "LIST")!!) }.getOrDefault(ViewMode.LIST)); private set
+    fun chooseView(v: ViewMode) { viewMode = v; prefs.edit().putString("view", v.name).apply() }
     fun toggleHidden() { showHidden = !showHidden; prefs.edit().putBoolean("hidden", showHidden).apply() }
     fun setSort(by: SortBy) {
         if (sortBy == by) sortAsc = !sortAsc else { sortBy = by; sortAsc = by == SortBy.NAME || by == SortBy.TYPE }
@@ -316,6 +323,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         if (p == t.path) return
         t.history.addLast(t.path)
         t.forward = forward
+        if (forward) t.resetScroll(p)
         t.selected.clear(); t.query = null; t.results = null
         t.path = p
         if (p != null) load(t, p) else loadHome()
