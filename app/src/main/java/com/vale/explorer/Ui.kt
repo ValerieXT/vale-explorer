@@ -67,6 +67,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -253,7 +256,7 @@ private fun TabPage(s: AppState, t: Tab) {
                     else -> Folder(s, t, path)
                 }
             }
-            if (t.path != null && !Catalog.isCat(t.path) && t.query == null) FabMenu(s, t)
+            if (t.path != null && t.query == null) FabMenu(s, t)
         }
         BottomBars(s, t)
     }
@@ -535,7 +538,7 @@ private fun BottomBars(s: AppState, t: Tab) {
         SelectionBar(s, t)
     }
     AnimatedVisibility(
-        !sel && s.clip != null && t.path != null && !Catalog.isCat(t.path),
+        !sel && s.clip != null && t.path != null,
         enter = slideInVertically(navSpring) { it } + fadeIn(), exit = slideOutVertically(navSpring) { it } + fadeOut(),
     ) { PasteBar(s, t) }
 }
@@ -613,13 +616,15 @@ private fun PasteBar(s: AppState, t: Tab) {
             }
             TextBtn("Batal") { s.clip = null }
             Spacer(Modifier.width(4.dp))
-            Btn("Tempel") { s.paste(t) }
+            val here = !Catalog.isCat(t.path)
+            Btn("Tempel", primary = here) { if (here) s.paste(t) else s.toast("Buka folder tujuan, lalu tempel") }
         }
     }
 }
 
 // ---------------- dialog ----------------
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun Dialogs(s: AppState) {
     val p = pal
@@ -657,16 +662,29 @@ private fun Dialogs(s: AppState) {
             confirmButton = { TextButton({ s.dialog = null; d.onOk() }) { Text(d.action, color = p.bad, fontWeight = FontWeight.Medium) } },
             dismissButton = { TextButton({ s.dialog = null }) { Text("Batal", color = p.ink2) } },
         )
-        is Dlg.Choice -> AlertDialog(
-            onDismissRequest = { s.dialog = null },
-            shape = RoundedCornerShape(20.dp),
-            title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Pilihan hapus: lembar pendek dari bawah, dekat ibu jari, bukan dialog di tengah layar.
+        is Dlg.Choice -> {
+            val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val close = { then: () -> Unit ->
+                scope.launch { sheet.hide() }.invokeOnCompletion { s.dialog = null; then() }
+                Unit
+            }
+            androidx.compose.material3.ModalBottomSheet(
+                onDismissRequest = { s.dialog = null }, sheetState = sheet, containerColor = p.surface,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 8.dp).size(36.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(p.ink3.copy(alpha = 0.4f))) },
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(d.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
                     d.options.forEach { o ->
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface2)
-                                .rowPress { s.dialog = null; o.run() }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface2)
+                                .rowPress { close { o.run() } }.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
@@ -679,12 +697,13 @@ private fun Dialogs(s: AppState) {
                             }
                         }
                     }
+                    Text(
+                        "Batal", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = p.ink2, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).rowPress { close {} }.padding(14.dp),
+                    )
                 }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton({ s.dialog = null }) { Text("Batal", color = p.ink2) } },
-        )
-        is Dlg.Props -> {
+            }
+        }        is Dlg.Props -> {
             val f = d.item
             val size by produceState<String?>(if (f.isDir) null else Fs.size(f.size), f.path) {
                 if (f.isDir) value = withContext(Dispatchers.IO) { runCatching { Fs.size(Fs.sizeOf(f.path)) }.getOrDefault("-") }

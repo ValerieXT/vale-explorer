@@ -60,6 +60,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -141,6 +143,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -312,6 +315,7 @@ private fun VideoUi(
     onSeek: (Long) -> Unit, onSpeed: (Float) -> Unit, onSubs: (Boolean) -> Unit, onPickSub: () -> Unit, onList: () -> Unit, onClose: () -> Unit,
 ) {
     val ctl by rememberUpdatedState(controls)
+    val strip = rememberFrameStrip(file, dur)
     var flash by remember { mutableStateOf<Pair<Boolean, Long>?>(null) } // (maju?, waktu) untuk penanda ±5 dtk
     var boost by remember { mutableStateOf(false) }
     var subMenu by remember { mutableStateOf(false) }
@@ -452,12 +456,7 @@ private fun VideoUi(
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                         SeekBar(
                             pos, dur, Color.White, Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.75f), onSeek,
-                            onDrag = { f -> scrub(f) }, preview = { ms -> FramePreview(file, ms) },
-                        )
-                        Text(
-                            "Ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×",
-                            color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
+                            onDrag = { f -> scrub(f) }, preview = { ms -> FramePreview(strip, file, ms, dur) },
                         )
                     }
                 }
@@ -564,10 +563,15 @@ private fun SeekBar(
         }
         Box(Modifier.offset(x = maxWidth * v - knob / 2).size(knob).shadow(3.dp, CircleShape).clip(CircleShape).background(active))
         if (drag != null && preview != null) {
-            val w = 168.dp
-            Box(Modifier.offset(x = (maxWidth * v - w / 2).coerceIn(0.dp, (maxWidth - w).coerceAtLeast(0.dp)), y = (-82).dp).width(w)) {
-                preview((v * dur).toLong())
-            }
+            val full = constraints.maxWidth
+            // Diletakkan di atas penggeser, mengikuti jari, ukurannya ditentukan pratinjau (tegak atau mendatar).
+            Box(Modifier.layout { m, _ ->
+                val pl = m.measure(androidx.compose.ui.unit.Constraints())
+                layout(0, 0) {
+                    val x = (full * v - pl.width / 2f).toInt().coerceIn(0, (full - pl.width).coerceAtLeast(0))
+                    pl.place(x, -pl.height - 6.dp.roundToPx())
+                }
+            }) { preview((v * dur).toLong()) }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -580,37 +584,86 @@ private fun SeekBar(
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private val frameIo = Dispatchers.IO.limitedParallelism(1) // MediaMetadataRetriever tidak aman dipakai paralel
 
-/** Gelembung pratinjau: frame video di posisi yang sedang digeser, plus waktunya. */
+/** Deretan frame yang disiapkan di belakang begitu video dibuka, supaya pratinjau saat menggeser tampil seketika. */
+private class FrameStrip(val count: Int) {
+    val frames = mutableStateMapOf<Int, ImageBitmap>()
+    var aspect by mutableFloatStateOf(16f / 9f)
+    fun nearest(i: Int): ImageBitmap? {
+        for (d in 0 until count) { frames[i - d]?.let { return it }; frames[i + d]?.let { return it } }
+        return null
+    }
+}
+
+/** Urutan kasar-ke-halus (0, akhir, tengah, perempat, …): seluruh durasi cepat tertutup walau belum selesai. */
+private fun coarseToFine(n: Int): List<Int> {
+    val out = LinkedHashSet<Int>()
+    out += 0; out += n - 1
+    var step = n
+    while (step >= 1) { var i = 0; while (i < n) { out += i; i += step }; step /= 2 }
+    return out.toList()
+}
+
 @Composable
-private fun FramePreview(file: File?, ms: Long) {
+private fun rememberFrameStrip(file: File?, dur: Long): FrameStrip? {
+    if (file == null || dur <= 0) return null
+    val strip = remember(file.path, dur) { FrameStrip((dur / 1000).toInt().coerceIn(12, 160)) }
+    LaunchedEffect(strip) {
+        withContext(stripIo) {
+            val r = runCatching { MediaMetadataRetriever().apply { setDataSource(file.path) } }.getOrNull() ?: return@withContext
+            try {
+                for (i in coarseToFine(strip.count)) {
+                    if (!isActive) return@withContext
+                    val us = dur * 1000L * i / (strip.count - 1)
+                    val b = runCatching {
+                        if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+                        else r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }.getOrNull() ?: continue
+                    if (strip.frames.isEmpty()) strip.aspect = b.width.toFloat() / b.height.coerceAtLeast(1)
+                    strip.frames[i] = b.asImageBitmap()
+                }
+            } finally { runCatching { r.release() } }
+        }
+    }
+    return strip
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val stripIo = Dispatchers.IO.limitedParallelism(1)
+
+/** Gelembung pratinjau: frame terdekat dari deretan (instan), lalu frame persis saat jari berhenti sebentar. */
+@Composable
+private fun FramePreview(strip: FrameStrip?, file: File?, ms: Long, dur: Long) {
     val retr = remember(file) { file?.let { f -> runCatching { MediaMetadataRetriever().apply { setDataSource(f.path) } }.getOrNull() } }
     DisposableEffect(retr) { onDispose { runCatching { retr?.release() } } }
-    var img by remember { mutableStateOf<ImageBitmap?>(null) }
+    var exact by remember { mutableStateOf<Pair<Long, ImageBitmap>?>(null) }
     val cur by rememberUpdatedState(ms)
     LaunchedEffect(retr) {
         if (retr == null) return@LaunchedEffect
-        snapshotFlow { cur / 200 }.distinctUntilChanged().collectLatest { q ->
-            val us = q * 200_000L
+        snapshotFlow { cur }.distinctUntilChanged().collectLatest { at ->
+            delay(140)
             withContext(frameIo) {
                 runCatching {
-                    if (Build.VERSION.SDK_INT >= 27) retr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 336, 190)
-                    else retr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    if (Build.VERSION.SDK_INT >= 27) retr.getScaledFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 360)
+                    else retr.getFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 }.getOrNull()
-            }?.let { img = it.asImageBitmap() }
+            }?.let { exact = at to it.asImageBitmap() }
         }
     }
+    val idx = if (strip != null && dur > 0) ((ms.toDouble() / dur) * (strip.count - 1)).toInt().coerceIn(0, strip.count - 1) else -1
+    val img = exact?.takeIf { kotlin.math.abs(it.first - ms) < 300 }?.second ?: strip?.takeIf { idx >= 0 }?.nearest(idx)
+    val aspect = strip?.aspect ?: (16f / 9f)
+    val w = if (aspect < 1f) 108.dp else 176.dp
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).shadow(10.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
-                .background(Color.Black).border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(10.dp)),
-        ) { img?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) } }
+            Modifier.width(w).aspectRatio(aspect).shadow(12.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
+                .background(Color.Black).border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(12.dp)),
+        ) { img?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) } }
         Text(
-            time(ms), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"),
-            modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 2.dp),
+            time(ms), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"),
+            modifier = Modifier.padding(top = 6.dp),
         )
     }
-}
-private fun time(ms: Long): String {
+}private fun time(ms: Long): String {
     val t = ms / 1000; val h = t / 3600; val m = (t % 3600) / 60; val s = t % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }

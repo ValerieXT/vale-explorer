@@ -60,6 +60,8 @@ fun BoxScope.FabMenu(s: AppState, t: Tab) {
     val open = s.fabOpen
     val sel = t.selected.isNotEmpty()
     val needSel = "Tekan lama file untuk memilihnya dulu"
+    val real = !Catalog.isCat(t.path)
+    val needDir = "Buka folder biasa untuk menempel atau membuat file"
     val close = { s.fabOpen = false }
 
     // Baris atas ke bawah; baris paling bawah (paling dekat ibu jari) berisi aksi yang paling sering.
@@ -70,10 +72,10 @@ fun BoxScope.FabMenu(s: AppState, t: Tab) {
         FabAction(Icons.Rounded.DeleteForever, "Hapus", sel, danger = true, why = needSel) { s.askRemove(t) },
         FabAction(Icons.Rounded.ContentCut, "Pindah", sel, why = needSel) { s.cut(t, move = true) },
         FabAction(Icons.Rounded.SwapVert, "Urutkan", true) { s.sortOpen = true },
-        FabAction(Icons.Rounded.NoteAdd, "File baru", true) { s.askNew(t, false) },
+        FabAction(Icons.Rounded.NoteAdd, "File baru", real, why = needDir) { s.askNew(t, false) },
         FabAction(Icons.Rounded.ContentCopy, "Salin", sel, why = needSel) { s.cut(t, move = false) },
-        FabAction(Icons.Rounded.ContentPaste, "Tempel", s.clip != null, why = "Belum ada yang disalin") { s.paste(t) },
-        FabAction(Icons.Rounded.CreateNewFolder, "Folder baru", true) { s.askNew(t, true) },
+        FabAction(Icons.Rounded.ContentPaste, "Tempel", s.clip != null && real, why = if (real) "Belum ada yang disalin" else needDir) { s.paste(t) },
+        FabAction(Icons.Rounded.CreateNewFolder, "Folder baru", real, why = needDir) { s.askNew(t, true) },
     )
 
     val panel by animateFloatAsState(

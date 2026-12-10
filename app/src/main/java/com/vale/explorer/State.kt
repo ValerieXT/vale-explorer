@@ -376,8 +376,13 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         if (!quiet) t.refreshing = true
         scope.launch {
             val l = if (Catalog.isCat(p)) {
-                // Muat ulang (atau setelah operasi file) memindai ulang; pertama kali memakai indeks yang masih segar.
-                val ix = Catalog.get(force = t.listings.containsKey(p))
+                // Setelah operasi file: buang dulu yang sudah tidak ada (instan), baru pindai ulang penuh di belakang.
+                val old = t.listings[p]
+                if (old != null) {
+                    t.listings[p] = Listing(withContext(Dispatchers.IO) { old.items.filter { java.io.File(it.path).exists() } }, old.via, null)
+                    t.refreshing = false
+                }
+                val ix = Catalog.get(force = old != null)
                 catCounts = Catalog.counts(ix)
                 Listing(Catalog.items(ix, Catalog.cat(p) ?: Cat.IMAGE, Catalog.dir(p)), Priv.NONE, null)
             } else withContext(Dispatchers.IO) {
