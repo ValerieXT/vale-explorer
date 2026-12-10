@@ -766,7 +766,8 @@ private fun ListThumb(f: FItem, video: Boolean) {
 @Composable
 private fun Glass(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape, content: @Composable () -> Unit) {
     Box(
-        modifier.clip(shape).background(Color.White.copy(alpha = 0.14f)).border(0.5.dp, Color.White.copy(alpha = 0.12f), shape),
+        // Tanpa clip: pratinjau frame di atas penggeser harus boleh keluar dari kapsul.
+        modifier.background(Color.White.copy(alpha = 0.14f), shape).border(0.5.dp, Color.White.copy(alpha = 0.12f), shape),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
