@@ -590,30 +590,44 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     fun sendSelection(items: List<FItem>, apps: List<AppInfo>) = scope.launch {
         busy = "Menyiapkan"
         val files = withContext(Dispatchers.IO) {
-            val dir = java.io.File(act.cacheDir, "apk-beam").apply { deleteRecursively() }
+            val dir = apkDir()
             Beam.expand(items) + apps.map { Apps.export(it, dir) }.map { Outgoing(it.path, it.name, it.length()) }
         }
         busy = null
-        if (files.isEmpty()) toast("Tidak ada file yang bisa dikirim") else beam = BeamReq(true, files)
+        deliver(files)
     }
 
     fun receiveFiles() { beam = BeamReq(send = false) }
+
+    /** Dalam sesi Kirim/Terima yang tersambung, file langsung dikirim lewat chat; selain itu radar Kirim File dibuka. */
+    private fun deliver(files: List<Outgoing>) { when {
+        files.isEmpty() -> toast("Tidak ada file yang bisa dikirim")
+        Beam.state.value is BeamSt.Linked -> Beam.sendMore(act, files)
+        else -> beam = BeamReq(true, files)
+    } }
+
+    /** APK hasil ekspor: folder baru tiap kiriman, karena kiriman sebelumnya mungkin masih berjalan dalam sesi. */
+    private fun apkDir(): java.io.File {
+        val root = java.io.File(act.cacheDir, "apk-beam")
+        if (Beam.state.value !is BeamSt.Linked) root.deleteRecursively()
+        return java.io.File(root, System.currentTimeMillis().toString()).apply { mkdirs() }
+    }
 
     fun sendFiles(items: List<FItem>) = scope.launch {
         busy = "Menyiapkan"
         val files = withContext(Dispatchers.IO) { Beam.expand(items) }
         busy = null
-        if (files.isEmpty()) toast("Tidak ada file yang bisa dikirim") else beam = BeamReq(true, files)
+        deliver(files)
     }
 
     fun sendApps(apps: List<AppInfo>) = scope.launch {
         busy = "Menyiapkan APK"
         val files = withContext(Dispatchers.IO) {
-            val dir = java.io.File(act.cacheDir, "apk-beam").apply { deleteRecursively() }
+            val dir = apkDir()
             apps.map { Apps.export(it, dir) }.map { Outgoing(it.path, it.name, it.length()) }
         }
         busy = null
-        beam = BeamReq(true, files)
+        deliver(files)
     }
 
     /** Kirim APK aplikasi terpasang lewat lembar Bagikan (Quick Share, Bluetooth, dll.). */

@@ -1,4 +1,4 @@
-﻿package com.vale.explorer
+package com.vale.explorer
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -17,5 +17,15 @@ class BeamTest {
         val p = Beam.peerFromBle(creds, "Galaxy A16")!!
         assertEquals("DIRECT-ab-Vale", p.ssid); assertEquals("k3m9p2qrstuv", p.pass); assertEquals(true, p.band5); assertEquals("Galaxy A16", p.name)
         assertEquals(null, Beam.bleCreds("DIRECT-xY-Android_1234", "pass", false)) // grup bawaan sistem tidak disiarkan
+    }
+
+    @Test fun receivedFilesAreSortedIntoTypeFolders() {
+        val base = java.io.File("in")
+        assertEquals(java.io.File(base, "Foto/a.JPG").path, Beam.destFor(base, "a.JPG").path)
+        assertEquals(java.io.File(base, "Aplikasi/game.apks").path, Beam.destFor(base, "game.apks").path)
+        assertEquals(java.io.File(base, "Lainnya/catatan").path, Beam.destFor(base, "catatan").path)
+        // Isi folder yang dikirim tetap utuh dan tidak bisa keluar dari folder tujuan.
+        assertEquals(java.io.File(base, "Folder/Liburan/x.mp4").path, Beam.destFor(base, "Liburan/x.mp4").path)
+        assertEquals(java.io.File(base, "Folder/a/b.txt").path, Beam.destFor(base, "../a/b.txt").path)
     }
 }

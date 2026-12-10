@@ -21,7 +21,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -55,10 +58,22 @@ sealed interface BeamSt {
     data class Ready(val name: String, val band5: Boolean, val qr: String = "") : BeamSt
     data class Ask(val from: String, val count: Int, val bytes: Long) : BeamSt
     data class Connecting(val to: String) : BeamSt
-    data class Moving(val send: Boolean, val peer: String, val done: Long, val total: Long, val speed: Double, val file: String, val turbo: Boolean) : BeamSt
-    data class Finished(val send: Boolean, val total: Long, val ms: Long, val count: Int) : BeamSt
+    /** Tersambung: layar chat. [alive] false bila lawan sudah menutup sesi. */
+    data class Linked(val peer: String, val host: String, val alive: Boolean = true) : BeamSt
     data class Failed(val msg: String) : BeamSt
 }
+
+/** File dalam gelembung chat: [path] sumber (kiriman sendiri) atau tujuan (diterima). */
+data class ChatFile(val name: String, val size: Long, val path: String, val done: Long)
+
+sealed interface ChatItem { val id: Long; val mine: Boolean }
+data class ChatText(override val id: Long, override val mine: Boolean, val text: String) : ChatItem
+data class ChatBatch(override val id: Long, override val mine: Boolean, val files: List<ChatFile>, val st: Int = RUNNING, val msg: String = "") : ChatItem {
+    companion object { const val RUNNING = 0; const val DONE = 1; const val FAILED = 2; const val CANCELLED = 3 }
+}
+
+/** Kecepatan dan sisa kiriman yang sedang berjalan, untuk kartu di atas chat. */
+data class Live(val done: Long, val total: Long, val speed: Double, val turbo: Boolean, val sending: Boolean)
 
 /** Satu blok data: file ke-[file], mulai [off], sepanjang [len]. */
 data class Block(val file: Int, val off: Long, val len: Int)
@@ -77,13 +92,14 @@ object Beam {
 
     val state = MutableStateFlow<BeamSt>(BeamSt.Idle)
     val peers = MutableStateFlow<List<Peer>>(emptyList())
+    val chat = MutableStateFlow<List<ChatItem>>(emptyList())
+    val live = MutableStateFlow<Live?>(null)
 
     private var scope: CoroutineScope? = null
     private var mgr: WifiP2pManager? = null
     private var ch: WifiP2pManager.Channel? = null
-    private var server: ServerSocket? = null
+    private var server: java.nio.channels.ServerSocketChannel? = null
     private var accept: CompletableDeferred<Boolean>? = null
-    @Volatile private var session: Session? = null
     /** Saat transfer berjalan, penemuan dihentikan supaya Wi-Fi tidak berpindah kanal dan melambat. */
     @Volatile private var busy = false
 
@@ -301,88 +317,214 @@ object Beam {
 
     fun answer(ok: Boolean) { accept?.complete(ok) }
 
-    private fun serve() {
-        val ss = ServerSocket().apply { reuseAddress = true; receiveBufferSize = 4 shl 20; bind(InetSocketAddress(PORT)) }
-        server = ss
-        while (!ss.isClosed) {
-            val s = runCatching { ss.accept() }.getOrNull() ?: break
-            scope?.launch(Dispatchers.IO) { runCatching { handle(s) }.onFailure { e -> if (session != null) fail(e) }; runCatching { s.close() } }
-        }
-    }
+    // ---------- sesi (setelah tersambung) ----------
 
-    private class Session(val channels: List<FileChannel>, val total: Long, val count: Int) {
+    /** Satu kiriman (beberapa file) yang sedang berjalan, di sisi mana pun. */
+    private class Xfer(val id: Long, val mine: Boolean, val sizes: List<Long>) {
+        val total = sizes.sum()
+        val perFile = java.util.concurrent.atomic.AtomicLongArray(sizes.size)
         val done = AtomicLong()
+        val sockets = ConcurrentLinkedQueue<java.io.Closeable>()
         val finished = CompletableDeferred<Unit>()
+        @Volatile var cancelled = false
+        var chans: List<FileChannel> = emptyList()
+        var dests: List<File> = emptyList()
+        fun add(file: Int, n: Long) { perFile.addAndGet(file, n); if (done.addAndGet(n) >= total) finished.complete(Unit) }
     }
 
-    private suspend fun handle(s: Socket) {
-        s.receiveBufferSize = 4 shl 20
-        val inp = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 20))
-        if (inp.readInt() != MAGIC) return
-        when (inp.readByte().toInt()) {
-            1 -> control(s, inp)
-            2 -> data(inp)
+    private val xfers = java.util.concurrent.ConcurrentHashMap<Long, Xfer>()
+    private val sendLock = kotlinx.coroutines.sync.Mutex()
+    private var linkTurbo = false
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private fun chatEdit(f: (List<ChatItem>) -> List<ChatItem>) = chat.update(f)
+    private fun batchEdit(id: Long, f: (ChatBatch) -> ChatBatch) = chatEdit { l -> l.map { if (it is ChatBatch && it.id == id) f(it) else it } }
+
+    /** Masuk ke layar chat: penemuan dihentikan (Wi-Fi tidak berpindah kanal) dan Wi-Fi dijaga tetap kencang. */
+    private fun link(peer: String, host: String, turbo: Boolean) {
+        busy = true; stopBle(appCtx); linkTurbo = turbo
+        mgr?.let { m -> ch?.let { c -> m.stopPeerDiscovery(c, null) } }
+        runCatching {
+            val wm = appCtx!!.getSystemService(WifiManager::class.java)
+            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            wifiLock = wm.createWifiLock(mode, "vale:beam").apply { setReferenceCounted(false); acquire() }
+        }
+        state.value = BeamSt.Linked(peer, host)
+        scope?.launch { watch() }
+    }
+
+    /** Statistik tiap 250 ms dan pemantau sambungan: dua kali berturut-turut tanpa grup berarti lawan sudah pergi. */
+    private suspend fun watch() {
+        var last = 0L; var t = System.currentTimeMillis(); var speed = 0.0; var miss = 0; var tick = 0
+        while (true) {
+            delay(250)
+            val act = xfers.values.toList()
+            if (act.isEmpty()) { live.value = null; speed = 0.0; last = 0 }
+            else {
+                val now = System.currentTimeMillis(); val d = act.sumOf { it.done.get() }
+                val inst = (d - last).coerceAtLeast(0) * 1000.0 / (now - t).coerceAtLeast(1)
+                speed = if (speed == 0.0) inst else speed * 0.7 + inst * 0.3
+                last = d; t = now
+                live.value = Live(d, act.sumOf { it.total }, speed, linkTurbo, act.any { it.mine })
+                act.forEach { x -> batchEdit(x.id) { b -> b.copy(files = b.files.mapIndexed { i, f -> f.copy(done = x.perFile.get(i)) }) } }
+            }
+            if (++tick % 12 == 0) {
+                val alive = if (isOwner) groupInfo()?.clientList?.isNotEmpty() == true else connInfo()?.groupFormed == true
+                miss = if (alive) 0 else miss + 1
+                if (miss >= 2) { (state.value as? BeamSt.Linked)?.let { l -> state.value = l.copy(alive = false) }; abortAll("Sambungan terputus"); return }
+            }
         }
     }
 
-    private suspend fun control(s: Socket, inp: DataInputStream) {
-        val out = DataOutputStream(s.getOutputStream())
+    private var isOwner = false
+
+    private fun abort(x: Xfer, why: String, cancelled: Boolean) {
+        if (xfers.remove(x.id) == null) return
+        x.cancelled = cancelled
+        x.sockets.forEach { runCatching { it.close() } }
+        x.finished.completeExceptionally(java.util.concurrent.CancellationException(why))
+        batchEdit(x.id) { it.copy(st = if (cancelled) ChatBatch.CANCELLED else ChatBatch.FAILED, msg = why) }
+    }
+
+    private fun abortAll(why: String) = xfers.values.toList().forEach { abort(it, why, false) }
+
+    /** Batalkan semua kiriman yang berjalan di kedua sisi; sesi tetap tersambung. */
+    fun cancel() {
+        val ids = xfers.values.map { it.id }
+        xfers.values.toList().forEach { abort(it, "Dibatalkan", true) }
+        val host = (state.value as? BeamSt.Linked)?.host ?: return
+        scope?.launch(Dispatchers.IO) { ids.forEach { id -> runCatching { oneShot(host, 4, JSONObject().put("id", id)) } } }
+    }
+
+    fun say(text: String) {
+        val l = state.value as? BeamSt.Linked ?: return
+        chatEdit { it + ChatText(System.nanoTime(), true, text) }
+        scope?.launch(Dispatchers.IO) { runCatching { oneShot(l.host, 3, JSONObject().put("text", text)) } }
+    }
+
+    private fun oneShot(host: String, type: Int, js: JSONObject) {
+        java.nio.channels.SocketChannel.open().use { sc ->
+            sc.socket().connect(InetSocketAddress(host, PORT), 4_000)
+            val b = js.toString().toByteArray()
+            val out = DataOutputStream(BufferedOutputStream(java.nio.channels.Channels.newOutputStream(sc)))
+            out.writeInt(MAGIC); out.writeByte(type); out.writeInt(b.size); out.write(b); out.flush()
+        }
+    }
+
+    // ---------- server (kedua sisi) ----------
+
+    private fun serve() {
+        if (server != null) return
+        val ss = java.nio.channels.ServerSocketChannel.open().apply {
+            socket().reuseAddress = true; socket().receiveBufferSize = 8 shl 20; bind(InetSocketAddress(PORT))
+        }
+        server = ss
+        while (ss.isOpen) {
+            val s = runCatching { ss.accept() }.getOrNull() ?: break
+            scope?.launch(Dispatchers.IO) { runCatching { handle(s) }; runCatching { s.close() } } ?: s.close()
+        }
+    }
+
+    private fun readFully(sc: java.nio.channels.ReadableByteChannel, b: ByteBuffer): ByteBuffer {
+        while (b.hasRemaining()) if (sc.read(b) < 0) throw java.io.EOFException()
+        return b.flip() as ByteBuffer
+    }
+
+    private suspend fun handle(s: java.nio.channels.SocketChannel) {
+        s.socket().receiveBufferSize = 8 shl 20
+        val h = readFully(s, ByteBuffer.allocate(5))
+        if (h.getInt() != MAGIC) return
+        val type = h.get().toInt()
+        if (type == 2) return data(s)
+        val inp = DataInputStream(java.nio.channels.Channels.newInputStream(s))
         val js = JSONObject(String(ByteArray(inp.readInt()).also { inp.readFully(it) }))
+        when (type) {
+            1 -> control(s, inp, js)
+            3 -> if (state.value is BeamSt.Linked) chatEdit { it + ChatText(System.nanoTime(), false, js.optString("text")) }
+            4 -> xfers[js.optLong("id")]?.let { abort(it, "Dibatalkan", true) }
+        }
+    }
+
+    private suspend fun control(s: java.nio.channels.SocketChannel, inp: DataInputStream, js: JSONObject) {
+        val out = DataOutputStream(java.nio.channels.Channels.newOutputStream(s))
         val from = js.optString("from", "Perangkat")
+        val id = js.optLong("id", System.nanoTime())
         val arr = js.getJSONArray("files")
         val files = (0 until arr.length()).map { arr.getJSONObject(it).let { o -> o.getString("n") to o.getLong("s") } }
-        val total = files.sumOf { it.second }
-        val ok = CompletableDeferred<Boolean>().also { accept = it }
-        state.value = BeamSt.Ask(from, files.size, total)
-        val yes = withTimeoutOrNull(90_000) { ok.await() } ?: false
+        val ip = (s.socket().inetAddress?.hostAddress ?: "")
+        val linked = state.value as? BeamSt.Linked
+        // Kiriman pertama perlu persetujuan; berikutnya dari HP yang sama langsung diterima, seperti chat.
+        // HP lain yang mencoba masuk saat sesi berjalan ditolak tanpa mengganggu chat.
+        val yes = if (linked != null) linked.alive && linked.host == ip else {
+            val ok = CompletableDeferred<Boolean>().also { accept = it }
+            state.value = BeamSt.Ask(from, files.size, files.sumOf { it.second })
+            (withTimeoutOrNull(90_000) { ok.await() } ?: false).also { y ->
+                if (y) { isOwner = true; withContext(Dispatchers.Main) { link(from, ip, js.optBoolean("turbo")) } }
+                else state.value = BeamSt.Ready(lastName, lastBand5, lastQr)
+            }
+        }
         out.writeBoolean(yes); out.flush()
-        if (!yes) { state.value = BeamSt.Ready(lastName, lastBand5, lastQr); return }
-        busy = true; stopBle(appCtx)
-        val base = inbox()
-        val dests = files.map { (rel, size) -> unique(File(base, safe(rel))).also { it.parentFile?.mkdirs() } to size }
-        val chans = dests.map { (f, size) -> RandomAccessFile(f, "rw").apply { setLength(size) }.channel }
-        val sess = Session(chans, total, files.size)
-        session = sess
-        val t0 = System.currentTimeMillis()
-        val ticker = scope?.launch { progress(false, from, sess.done, total, { "${sess.count} file" }, js.optBoolean("turbo")) }
-        if (total == 0L) sess.finished.complete(Unit)
-        sess.finished.await()
-        ticker?.cancel()
-        chans.forEach { runCatching { it.force(false); it.close() } }
-        session = null
-        out.writeBoolean(true); out.flush()
-        state.value = BeamSt.Finished(false, total, System.currentTimeMillis() - t0, files.size)
-        busy = false
+        if (!yes) return
+        val x = Xfer(id, false, files.map { it.second })
+        x.dests = files.map { (rel, _) -> unique(destFor(inbox(), rel)).also { it.parentFile?.mkdirs() } }
+        x.chans = x.dests.zip(files).map { (f, p) -> RandomAccessFile(f, "rw").apply { setLength(p.second) }.channel }
+        x.sockets += s
+        xfers[id] = x
+        chatEdit { it + ChatBatch(id, false, files.mapIndexed { i, (rel, size) -> ChatFile(rel.substringAfterLast('/'), size, x.dests[i].path, 0) }) }
+        if (x.total == 0L) x.finished.complete(Unit)
+        val ok = runCatching { x.finished.await() }.isSuccess
+        x.chans.forEach { runCatching { if (ok) it.force(false); it.close() } }
+        if (!ok) { x.dests.forEach { it.delete() }; return }
+        xfers.remove(id)
+        batchEdit(id) { b -> b.copy(st = ChatBatch.DONE, files = b.files.map { f -> f.copy(done = f.size) }) }
+        runCatching { out.writeBoolean(true); out.flush() }
     }
 
     private var lastName = ""
     private var lastBand5 = false
     private var lastQr = ""
 
-    /** Setelah selesai menerima, kembali siap menerima lagi. */
-    fun readyAgain() { state.value = BeamSt.Ready(lastName, lastBand5, lastQr) }
-
-    private fun data(inp: DataInputStream) {
-        val sess = session ?: return
-        val buf = ByteArray(1 shl 20)
-        while (true) {
-            val idx = inp.readInt()
-            if (idx < 0) break
-            var off = inp.readLong()
-            var left = inp.readInt()
-            val chn = sess.channels[idx]
-            while (left > 0) {
-                val n = inp.read(buf, 0, minOf(buf.size, left))
-                if (n < 0) throw java.io.EOFException()
-                val bb = ByteBuffer.wrap(buf, 0, n)
-                while (bb.hasRemaining()) off += chn.write(bb, off)
-                left -= n
-                if (sess.done.addAndGet(n.toLong()) >= sess.total) sess.finished.complete(Unit)
+    /** Data mentah langsung dari soket ke file, potongan 4 MB (tulis besar jauh lebih cepat di penyimpanan Android). */
+    private fun data(s: java.nio.channels.SocketChannel) {
+        val x = xfers[readFully(s, ByteBuffer.allocate(8)).getLong()] ?: return
+        x.sockets += s
+        val buf = ByteBuffer.allocateDirect(4 shl 20)
+        val head = ByteBuffer.allocate(16)
+        try {
+            while (true) {
+                head.clear(); readFully(s, head)
+                val idx = head.getInt()
+                if (idx < 0) break
+                var off = head.getLong(); var left = head.getInt()
+                val chn = x.chans[idx]
+                while (left > 0) {
+                    buf.clear().limit(minOf(buf.capacity(), left))
+                    readFully(s, buf)
+                    val n = buf.remaining()
+                    while (buf.hasRemaining()) off += chn.write(buf, off)
+                    left -= n; x.add(idx, n.toLong())
+                }
             }
-        }
+        } catch (e: Exception) { if (!x.cancelled && xfers.containsKey(x.id)) abort(x, "Kiriman terputus", false) }
     }
 
     private fun safe(rel: String) = rel.split('/').filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/").ifEmpty { "file" }
+
+    /** File tunggal masuk ke folder sesuai jenisnya; isi folder yang dikirim tetap utuh di "Folder". */
+    fun destFor(base: File, rel: String): File {
+        val clean = safe(rel)
+        return if ('/' in clean) File(base, "Folder/$clean") else File(base, typeFolder(clean.substringAfterLast('.', "").lowercase()) + "/" + clean)
+    }
+
+    fun typeFolder(ext: String) = when (ext) {
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif", "dng", "raw", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2" -> "Foto"
+        "mp4", "mkv", "webm", "avi", "mov", "3gp", "3g2", "m4v", "ts", "flv", "f4v", "mpg", "mpeg", "m2v", "vob", "m2ts", "mts", "ogv", "wmv" -> "Video"
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "amr", "wma", "mid", "midi" -> "Musik"
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "txt", "csv", "epub", "md" -> "Dokumen"
+        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz4" -> "Arsip"
+        "apk", "apks", "xapk", "apkm" -> "Aplikasi"
+        else -> "Lainnya"
+    }
 
     private fun unique(f: File): File {
         if (!f.exists()) return f
@@ -439,104 +581,123 @@ object Beam {
             var host: String? = null
             repeat(60) { if (host == null) { delay(500); connInfo()?.takeIf { it.groupFormed }?.groupOwnerAddress?.hostAddress?.let { host = it } } }
             val h = host ?: return@launch fail(IllegalStateException("Penerima tidak menjawab. Dekatkan kedua HP lalu coba lagi."))
-            try {
-                withContext(Dispatchers.IO) { transfer(ctx, h, peer, files, turbo) }
-            } catch (e: Exception) { fail(e) }
-            finally { call { m.removeGroup(c, it) } }
+            // Kiriman pertama menunggu penerima menekan Terima; setelah itu layar berubah jadi chat.
+            val first = runCatching { withContext(Dispatchers.IO) { offer(ctx, h, files, turbo) } }
+            first.exceptionOrNull()?.let { return@launch fail(it) }
+            isOwner = false
+            link(peer.name, h, turbo)
+            launch(Dispatchers.IO) { serve() }
+            launch { sendBatch(ctx, files, first.getOrThrow()) }
         }
     }
 
-    private fun open(h: String): Socket {
+    /** Kirim file lagi dalam sesi yang sudah tersambung (tombol di samping kolom chat). */
+    fun sendMore(ctx: Context, files: List<Outgoing>) {
+        val l = state.value as? BeamSt.Linked ?: return
+        if (!l.alive || files.isEmpty()) return
+        scope?.launch {
+            val ctl = runCatching { withContext(Dispatchers.IO) { offer(ctx, l.host, files, linkTurbo) } }
+            ctl.fold({ sendBatch(ctx, files, it) }, { e -> chatEdit { it + ChatBatch(System.nanoTime(), true, files.map { f -> ChatFile(f.rel.substringAfterLast('/'), f.size, f.src, 0) }, ChatBatch.FAILED, e.message ?: "Gagal") } })
+        }
+    }
+
+    /** Kontrol yang sudah disetujui penerima: soket, id kiriman. */
+    private class Offer(val ch: java.nio.channels.SocketChannel, val inp: DataInputStream, val id: Long, val host: String)
+
+    private fun connect(h: String): java.nio.channels.SocketChannel {
         var last: Exception? = null
         repeat(20) {
             try {
-                return Socket().apply { sendBufferSize = 4 shl 20; connect(InetSocketAddress(h, PORT), 5_000) }
+                return java.nio.channels.SocketChannel.open().apply {
+                    socket().sendBufferSize = 8 shl 20; socket().tcpNoDelay = true; socket().connect(InetSocketAddress(h, PORT), 5_000)
+                }
             } catch (e: Exception) { last = e; Thread.sleep(400) }
         }
         throw last ?: IllegalStateException("Gagal menyambung")
     }
 
-    private suspend fun transfer(ctx: Context, h: String, peer: Peer, files: List<Outgoing>, turbo: Boolean) {
-        val ctl = open(h)
-        val out = DataOutputStream(BufferedOutputStream(ctl.getOutputStream()))
-        val inp = DataInputStream(ctl.getInputStream())
-        val js = JSONObject().put("from", deviceName(ctx)).put("turbo", turbo)
+    private fun offer(ctx: Context, h: String, files: List<Outgoing>, turbo: Boolean): Offer {
+        val ctl = connect(h)
+        val id = System.nanoTime()
+        val out = DataOutputStream(BufferedOutputStream(java.nio.channels.Channels.newOutputStream(ctl)))
+        val inp = DataInputStream(java.nio.channels.Channels.newInputStream(ctl))
+        val js = JSONObject().put("from", deviceName(ctx)).put("turbo", turbo).put("id", id)
             .put("files", JSONArray().apply { files.forEach { put(JSONObject().put("n", it.rel).put("s", it.size)) } })
             .toString().toByteArray()
         out.writeInt(MAGIC); out.writeByte(1); out.writeInt(js.size); out.write(js); out.flush()
-        state.value = BeamSt.Connecting(peer.name)
-        ctl.soTimeout = 100_000
-        if (!inp.readBoolean()) throw IllegalStateException("${peer.name} menolak kiriman")
-        val total = files.sumOf { it.size }
-        val sent = AtomicLong()
-        val queue = ConcurrentLinkedQueue(plan(files.map { it.size }))
-        val current = java.util.concurrent.atomic.AtomicReference(files.firstOrNull()?.rel?.substringAfterLast('/') ?: "")
-        val t0 = System.currentTimeMillis()
-        val sc = scope!!
-        val ticker = sc.launch { progress(true, peer.name, sent, total, { current.get() }, turbo) }
-        val streams = if (turbo) 4 else 1
-        val workers = (1..streams).map {
-            sc.launch(Dispatchers.IO) {
-                val s = open(h)
-                val o = DataOutputStream(BufferedOutputStream(s.getOutputStream(), 1 shl 20))
-                o.writeInt(MAGIC); o.writeByte(2)
-                val buf = ByteArray(1 shl 20)
-                while (true) {
-                    val b = queue.poll() ?: break
-                    val f = files[b.file]
-                    current.set(f.rel.substringAfterLast('/'))
-                    o.writeInt(b.file); o.writeLong(b.off); o.writeInt(b.len)
-                    source(ctx, f.src).use { r ->
-                        r.channel.position(b.off)
-                        var left = b.len
-                        while (left > 0) {
-                            val n = r.read(buf, 0, minOf(buf.size, left))
-                            if (n < 0) throw java.io.EOFException(f.rel)
-                            o.write(buf, 0, n); left -= n; sent.addAndGet(n.toLong())
-                        }
+        ctl.socket().soTimeout = 100_000
+        if (!inp.readBoolean()) { ctl.close(); throw IllegalStateException("Penerima menolak kiriman") }
+        return Offer(ctl, inp, id, h)
+    }
+
+    /** Satu kiriman: beberapa soket paralel, tiap blok dikirim langsung dari file ke soket (tanpa salin ke memori aplikasi). */
+    private suspend fun sendBatch(ctx: Context, files: List<Outgoing>, o: Offer) = sendLock.withLock {
+        val x = Xfer(o.id, true, files.map { it.size })
+        x.sockets += o.ch
+        xfers[x.id] = x
+        chatEdit { it + ChatBatch(x.id, true, files.map { f -> ChatFile(f.rel.substringAfterLast('/'), f.size, f.src, 0) }) }
+        val queue = ConcurrentLinkedQueue(plan(x.sizes))
+        val streams = if (linkTurbo) 6 else 1
+        try {
+            coroutineScope {
+                repeat(streams) {
+                    launch(Dispatchers.IO) {
+                        val s = connect(o.host).also { x.sockets += it }
+                        s.socket().soTimeout = 0
+                        writeAll(s, ByteBuffer.allocate(13).putInt(MAGIC).put(2).putLong(x.id).flip() as ByteBuffer)
+                        val head = ByteBuffer.allocate(16)
+                        var open: Pair<Int, java.io.FileInputStream>? = null
+                        try {
+                            while (true) {
+                                val b = queue.poll() ?: break
+                                if (x.cancelled || !xfers.containsKey(x.id)) break
+                                head.clear(); head.putInt(b.file).putLong(b.off).putInt(b.len).flip(); writeAll(s, head)
+                                // File tetap terbuka selama blok berikutnya dari file yang sama.
+                                val src = open?.takeIf { it.first == b.file }?.second
+                                    ?: source(ctx, files[b.file].src).also { open?.second?.close(); open = b.file to it }
+                                val fc = src.channel
+                                var pos = b.off; var left = b.len.toLong()
+                                while (left > 0) {
+                                    val n = fc.transferTo(pos, left, s)
+                                    if (n <= 0) { if (pos >= fc.size()) throw java.io.EOFException(files[b.file].rel); continue }
+                                    pos += n; left -= n; x.add(b.file, n)
+                                }
+                            }
+                            writeAll(s, ByteBuffer.allocate(4).putInt(-1).flip() as ByteBuffer)
+                        } finally { open?.second?.close() }
+                        s.shutdownOutput()
+                        runCatching { s.read(ByteBuffer.allocate(1)) }
+                        s.close()
                     }
                 }
-                o.writeInt(-1); o.flush()
-                s.shutdownOutput()
-                runCatching { s.getInputStream().read() }
-                s.close()
             }
-        }
-        workers.forEach { it.join() }
-        if (workers.any { it.isCancelled }) throw IllegalStateException("Pengiriman terputus")
-        ctl.soTimeout = 120_000
-        inp.readBoolean() // penerima selesai menulis semua file
-        ticker.cancel()
-        ctl.close()
-        state.value = BeamSt.Finished(true, total, System.currentTimeMillis() - t0, files.size)
+            o.ch.socket().soTimeout = 120_000
+            if (!o.inp.readBoolean()) throw IllegalStateException("Penerima gagal menyimpan")
+            xfers.remove(x.id)
+            batchEdit(x.id) { b -> b.copy(st = ChatBatch.DONE, files = b.files.map { f -> f.copy(done = f.size) }) }
+        } catch (e: Exception) {
+            if (xfers.containsKey(x.id)) abort(x, if (x.cancelled) "Dibatalkan" else "Kiriman terputus", x.cancelled)
+        } finally { runCatching { o.ch.close() } }
     }
+
+    private fun writeAll(s: java.nio.channels.SocketChannel, b: ByteBuffer) { while (b.hasRemaining()) s.write(b) }
 
     /** Sumber baca yang bisa diloncat ke offset: file biasa atau dokumen dari pemilih file. */
     private fun source(ctx: Context, src: String): java.io.FileInputStream =
         if (src.startsWith("content://")) java.io.FileInputStream(ctx.contentResolver.openFileDescriptor(Uri.parse(src), "r")!!.fileDescriptor)
         else java.io.FileInputStream(src)
 
-    private suspend fun progress(send: Boolean, peer: String, done: AtomicLong, total: Long, file: () -> String, turbo: Boolean) {
-        var last = done.get(); var t = System.currentTimeMillis(); var speed = 0.0
-        while (true) {
-            delay(200)
-            val now = System.currentTimeMillis(); val d = done.get()
-            val inst = (d - last) * 1000.0 / (now - t).coerceAtLeast(1)
-            speed = if (speed == 0.0) inst else speed * 0.7 + inst * 0.3
-            last = d; t = now
-            state.value = BeamSt.Moving(send, peer, d, total, speed, file(), turbo)
-        }
-    }
-
     private fun fail(e: Throwable) {
         state.value = BeamSt.Failed(e.message?.takeIf { it.isNotBlank() } ?: "Pengiriman terputus")
     }
 
-    /** Hentikan semuanya: server, penemuan, grup Wi-Fi Direct. */
+    /** Hentikan semuanya: server, penemuan, grup Wi-Fi Direct, sesi chat. */
     fun stop() {
         busy = false; stopBle(appCtx)
         accept?.complete(false); accept = null
-        session?.channels?.forEach { runCatching { it.close() } }; session = null
+        xfers.values.toList().forEach { x -> x.sockets.forEach { runCatching { it.close() } }; x.chans.forEach { runCatching { it.close() } } }
+        xfers.clear()
+        runCatching { wifiLock?.release() }; wifiLock = null
         runCatching { server?.close() }; server = null
         scope?.cancel(); scope = null
         val m = mgr; val c = ch
@@ -547,6 +708,7 @@ object Beam {
             m.removeGroup(c, null)
         }
         peers.value = emptyList()
+        chat.value = emptyList(); live.value = null; isOwner = false
         state.value = BeamSt.Idle
     }
 }

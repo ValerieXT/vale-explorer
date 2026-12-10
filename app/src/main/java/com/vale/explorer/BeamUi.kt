@@ -43,6 +43,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.lazy.items
+import java.io.File
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.runtime.produceState
 import androidx.compose.material.icons.rounded.Download
@@ -177,7 +184,7 @@ private fun SendBody(s: AppState, req: BeamReq) {
                 Text("Pindai QR penerima", fontSize = 14.sp, color = p.accentInk, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp))
             }
             TurboRow(turbo, turboOk) { turbo = it }
-        } else Progress(s, st, total)
+        } else if (st is BeamSt.Linked) ChatView(s, st as BeamSt.Linked) else Progress(s, st)
     }
 }
 
@@ -331,7 +338,8 @@ private fun ReceiveBody(s: AppState) {
                 (cur as? BeamSt.Ask)?.let { AskCard(it) }
             }
         }
-        else -> Progress(s, cur, (cur as? BeamSt.Moving)?.total ?: 0)
+        is BeamSt.Linked -> ChatView(s, cur)
+        else -> Progress(s, cur)
     }
 }
 
@@ -367,10 +375,10 @@ private fun AskCard(a: BeamSt.Ask) {
     }
 }
 
-// ---------------- proses & hasil ----------------
+// ---------------- menyambung, gagal ----------------
 
 @Composable
-private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
+private fun Progress(s: AppState, st: BeamSt) {
     val p = pal
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(32.dp))
@@ -379,45 +387,6 @@ private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
                 Waves(p.accent, st.to)
                 Text("Menyambung ke ${st.to}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = p.ink, textAlign = TextAlign.Center)
                 Text("Menunggu penerima menekan Terima", fontSize = 13.sp, color = p.ink3, modifier = Modifier.padding(top = 4.dp))
-            }
-            is BeamSt.Moving -> {
-                val f = if (st.total > 0) st.done.toFloat() / st.total else 1f
-                // Progres bergerak linear (laju konstan) supaya tidak tersendat di antara pembaruan 200 ms.
-                val shown by animateFloatAsState(f, tween(400, easing = LinearEasing), label = "beam")
-                val tint = if (st.turbo) p.warn else p.accent
-                TransferRing(shown, tint) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${(shown * 100).toInt()}%", fontSize = 52.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.6).sp, color = p.ink,
-                            style = TextStyle(fontFeatureSettings = "tnum"))
-                        Text(speed(st.speed) + " " + tr("MB/detik"), fontSize = 14.sp, color = p.ink2, style = TextStyle(fontFeatureSettings = "tnum"))
-                    }
-                }
-                Flow(if (st.send) "Saya" else st.peer, if (st.send) st.peer else "Saya", tint)
-                if (st.turbo) Row(Modifier.padding(top = 16.dp).clip(RoundedCornerShape(12.dp)).background(p.warn.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Bolt, null, tint = p.warn, modifier = Modifier.size(14.dp))
-                    Text("Turbo", fontSize = 12.sp, color = p.warn, fontWeight = FontWeight.SemiBold)
-                }
-                Text((if (st.send) "Mengirim ke " else "Menerima dari ") + st.peer, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = p.ink,
-                    modifier = Modifier.padding(top = 16.dp), textAlign = TextAlign.Center)
-                Text("${Fs.size(st.done)} dari ${Fs.size(st.total)}" + eta(st), fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp),
-                    style = TextStyle(fontFeatureSettings = "tnum"))
-                RawText(st.file, fontSize = 12.sp, color = p.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-            }
-            is BeamSt.Finished -> {
-                DoneBurst(p.ok)
-                Text(if (st.send) "Terkirim" else "Diterima", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
-                val secs = (st.ms / 1000.0).coerceAtLeast(0.1)
-                Text("${st.count} file · ${Fs.size(st.total)} dalam ${"%.1f".format(I18n.locale, secs)} dtk", fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp))
-                Text("Rata-rata ${speed(st.total / secs)} MB/detik", fontSize = 13.sp, color = p.ink3, modifier = Modifier.padding(top = 2.dp))
-                Spacer(Modifier.height(28.dp))
-                if (!st.send) {
-                    Btn("Buka folder", Modifier.fillMaxWidth()) {
-                        s.beam = null; s.go(s.tab, Beam.inbox().path)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Btn("Terima lagi", Modifier.fillMaxWidth(), primary = false) { Beam.readyAgain() }
-                } else Btn("Selesai", Modifier.fillMaxWidth()) { s.beam = null }
             }
             is BeamSt.Failed -> {
                 Box(Modifier.size(96.dp).clip(CircleShape).background(p.bad.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
@@ -437,61 +406,175 @@ private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
     }
 }
 
-/** Cincin progres: busur padat dengan kepala bercahaya yang berdenyut, plus pita tipis berputar di dalam sebagai tanda data masih mengalir. */
+// ---------------- sesi chat ----------------
+
+/** Setelah tersambung: kartu kecepatan, riwayat kiriman seperti chat, tombol batal, dan kolom pesan + tombol kirim file lagi. */
 @Composable
-private fun TransferRing(frac: Float, color: Color, content: @Composable () -> Unit) {
-    val inf = rememberInfiniteTransition(label = "ring")
-    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "spin")
-    val glow by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "glow")
-    Box(Modifier.size(248.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = 12.dp.toPx()
-            val r = size.minDimension / 2 - w
-            val c = center
-            drawCircle(color.copy(alpha = 0.10f), r, c, style = Stroke(w))
-            if (frac > 0f) drawArc(color, -90f, 360f * frac, false, Offset(c.x - r, c.y - r), Size(r * 2, r * 2), style = Stroke(w, cap = StrokeCap.Round))
-            // Kepala busur
-            val a = Math.toRadians(-90.0 + 360.0 * frac)
-            val head = Offset(c.x + r * cos(a).toFloat(), c.y + r * sin(a).toFloat())
-            drawCircle(color.copy(alpha = 0.35f * (1 - glow)), w * (0.6f + 0.9f * glow), head)
-            drawCircle(Color.White, w * 0.28f, head)
-            // Pita dalam yang berputar
-            val ri = r - w * 1.9f
-            rotate(spin, c) {
-                for (k in 0..2) drawArc(color.copy(alpha = 0.28f), k * 120f, 34f, false, Offset(c.x - ri, c.y - ri), Size(ri * 2, ri * 2),
-                    style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+private fun ChatView(s: AppState, l: BeamSt.Linked) {
+    val p = pal
+    val items by Beam.chat.collectAsState()
+    val live by Beam.live.collectAsState()
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(items.size) { if (items.isNotEmpty()) list.animateScrollToItem(items.size) }
+    Column(Modifier.fillMaxSize()) {
+        StatsCard(l, live, items)
+        androidx.compose.foundation.lazy.LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(), state = list,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "head") {
+                RawText(tr("Tersambung dengan") + " " + l.peer, fontSize = 12.sp, color = p.ink3, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+            items(items, key = { it.id }) { item ->
+                when (item) {
+                    is ChatText -> TextBubble(item)
+                    is ChatBatch -> BatchBubble(s, item, l.peer)
+                }
             }
         }
-        content()
+        AnimatedVisibility(live != null, enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 }, exit = fadeOut(tween(140))) {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.bad.copy(alpha = 0.12f))
+                    .press { Beam.cancel() }.padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Close, null, tint = p.bad, modifier = Modifier.size(18.dp))
+                Text("Batalkan pengiriman", fontSize = 15.sp, color = p.bad, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+        if (l.alive) InputBar(s) else Row(
+            Modifier.fillMaxWidth().background(p.surface).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Sambungan terputus", fontSize = 14.sp, color = p.ink2, modifier = Modifier.weight(1f))
+            Btn("Tutup", primary = false) { s.beam = null }
+        }
     }
 }
 
-/** Dua avatar dengan butiran yang mengalir dari pengirim (kiri) ke penerima (kanan). */
+/** Kartu atas: jumlah terkirim dan sisa waktu; latar terisi sesuai progres kiriman yang sedang berjalan. */
 @Composable
-private fun Flow(from: String, to: String, color: Color) {
-    val inf = rememberInfiniteTransition(label = "flow")
-    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "t")
-    Row(Modifier.padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(from, 40.dp, color)
-        Canvas(Modifier.padding(horizontal = 10.dp).width(120.dp).height(40.dp)) {
-            val y = size.height / 2
-            drawLine(color.copy(alpha = 0.12f), Offset(0f, y), Offset(size.width, y), 2.dp.toPx(), cap = StrokeCap.Round)
-            for (i in 0 until 5) {
-                val ph = (t + i / 5f) % 1f
-                drawCircle(color.copy(alpha = sin(Math.PI * ph).toFloat()), 3.5.dp.toPx(), Offset(size.width * ph, y))
+private fun StatsCard(l: BeamSt.Linked, live: Live?, items: List<ChatItem>) {
+    val p = pal
+    val tint = if (live?.turbo == true) p.warn else p.accent
+    val frac by animateFloatAsState(if (live != null && live.total > 0) live.done.toFloat() / live.total else 0f, tween(300, easing = LinearEasing), label = "card")
+    val moved = items.filterIsInstance<ChatBatch>().filter { it.st == ChatBatch.DONE }.sumOf { b -> b.files.sumOf { it.size } }
+    Box(
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(92.dp).clip(RoundedCornerShape(22.dp))
+            .background(tint.copy(alpha = 0.55f)).drawBehind { drawRect(tint, size = Size(size.width * frac, size.height)) }
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(Fs.size(live?.done ?: moved), fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = Color.White, letterSpacing = (-0.6).sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"))
+                Text(
+                    when { live == null -> if (l.alive) "dipindahkan" else "Terputus"; live.sending -> "terkirim"; else -> "diterima" },
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f),
+                )
+            }
+            if (live != null) Column(horizontalAlignment = Alignment.End) {
+                val left = if (live.speed < 1) -1 else ((live.total - live.done) / live.speed).roundToInt()
+                Text(if (left < 0) "–" else if (left >= 60) "${left / 60}:${"%02d".format(left % 60)}" else "$left", fontSize = 30.sp,
+                    fontWeight = FontWeight.SemiBold, color = Color.White, style = TextStyle(fontFeatureSettings = "tnum"))
+                RawText(speed(live.speed) + " " + tr("MB/detik") + " · " + tr(if (left >= 60) "mnt tersisa" else "dtk tersisa"),
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f))
+            } else if (live == null && l.alive) Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (items.isEmpty()) Icons.Rounded.Wifi else Icons.Rounded.Bolt, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Text("Tersambung", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp))
             }
         }
-        Avatar(to, 40.dp, color)
+    }
+}
+
+@Composable
+private fun TextBubble(m: ChatText) {
+    val p = pal
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (m.mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        RawText(
+            m.text, fontSize = 15.sp, color = if (m.mine) Color.White else p.ink,
+            modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(18.dp)).background(if (m.mine) p.accent else p.surface)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+        )
+    }
+}
+
+@Composable
+private fun BatchBubble(s: AppState, b: ChatBatch, peer: String) {
+    val p = pal
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, spring(1f, 500f)) }
+    Column(
+        Modifier.fillMaxWidth().graphicsLayer { alpha = enter.value; translationY = (1 - enter.value) * 24.dp.toPx() },
+        horizontalAlignment = if (b.mine) Alignment.End else Alignment.Start,
+    ) {
+        RawText(if (b.mine) tr("Saya") else peer, fontSize = 11.sp, color = p.ink3, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+        Column(Modifier.widthIn(max = 320.dp).fillMaxWidth(0.88f).clip(RoundedCornerShape(18.dp)).background(p.surface).padding(vertical = 6.dp)) {
+            b.files.forEach { f -> ChatFileRow(s, f, b) }
+            if (b.st == ChatBatch.FAILED || b.st == ChatBatch.CANCELLED) Text(
+                b.msg.ifEmpty { "Gagal" }, fontSize = 12.sp, color = p.bad, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatFileRow(s: AppState, f: ChatFile, b: ChatBatch) {
+    val p = pal
+    val done = b.st == ChatBatch.DONE
+    val local = !f.path.startsWith("content://") && (b.mine || done)
+    // File yang masih diterima belum boleh dibaca untuk thumbnail (isinya belum lengkap).
+    val item = FItem(f.name, if (local) f.path else "", false, f.size, 0)
+    Row(
+        Modifier.fillMaxWidth().then(if (done && local) Modifier.rowPress { with(Fs) { s.openFile(File(f.path).toItem()) } } else Modifier)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FileIcon(item, 44.dp)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            RawText(f.name, fontSize = 14.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (b.st == ChatBatch.RUNNING) "${Fs.size(f.done)} / ${Fs.size(f.size)}" else Fs.size(f.size),
+                fontSize = 12.sp, color = p.ink3, style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+            if (b.st == ChatBatch.RUNNING) {
+                val fr by animateFloatAsState(if (f.size > 0) f.done.toFloat() / f.size else 1f, tween(300, easing = LinearEasing), label = "f")
+                Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).clip(CircleShape).background(p.accent.copy(alpha = 0.15f))) {
+                    Box(Modifier.fillMaxWidth(fr).height(3.dp).clip(CircleShape).background(p.accent))
+                }
+            }
+        }
+        if (done) Icon(Icons.Rounded.CheckCircle, null, tint = p.ok, modifier = Modifier.padding(start = 8.dp).size(18.dp))
+    }
+}
+
+/** Kolom pesan; tombol + membuka pemilih file Vale untuk mengirim lagi dalam sesi yang sama. */
+@Composable
+private fun InputBar(s: AppState) {
+    val p = pal
+    var text by remember { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth().background(p.surface).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).clip(CircleShape).background(p.accent).press { s.pickOpen = true }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Add, "Kirim file", tint = Color.White, modifier = Modifier.size(24.dp))
+        }
+        androidx.compose.foundation.text.BasicTextField(
+            text, { text = it },
+            Modifier.weight(1f).padding(horizontal = 8.dp).clip(RoundedCornerShape(22.dp)).background(p.surface2).padding(horizontal = 16.dp, vertical = 12.dp),
+            textStyle = TextStyle(color = p.ink, fontSize = 15.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(p.accent),
+            maxLines = 4,
+            decorationBox = { inner -> Box { if (text.isEmpty()) Text("Tulis pesan", fontSize = 15.sp, color = p.ink3); inner() } },
+        )
+        AnimatedVisibility(text.isNotBlank(), enter = fadeIn(tween(150)) + androidx.compose.animation.scaleIn(tween(180), 0.9f), exit = fadeOut(tween(120))) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(p.accent).press { Beam.say(text.trim()); text = "" }, contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Rounded.Send, "Kirim", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 
 private fun speed(bytesPerSec: Double) = "%.1f".format(I18n.locale, bytesPerSec / (1 shl 20))
-
-private fun eta(st: BeamSt.Moving): String {
-    if (st.speed < 1) return ""
-    val s = ((st.total - st.done) / st.speed).roundToInt()
-    return if (s <= 0) "" else " · sisa ${if (s >= 60) "${s / 60} mnt ${s % 60} dtk" else "$s dtk"}"
-}
 
 /** Kode QR penerima di atas latar putih (kontras tetap terbaca di tema gelap). */
 @Composable

@@ -123,11 +123,7 @@ fun ExplorerApp(s: AppState) {
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AppsScreen(s) }
-        AnimatedVisibility(
-            s.pickOpen,
-            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
-            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
-        ) { SendPicker(s) }
+
         val beamReq = s.beam
         val lastBeam = remember { mutableStateOf<BeamReq?>(null) }
         if (beamReq != null) lastBeam.value = beamReq
@@ -136,6 +132,12 @@ fun ExplorerApp(s: AppState) {
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { lastBeam.value?.let { BeamScreen(s, it) } }
+        // Di atas layar Kirim/Terima: tombol + di chat membuka pemilih file.
+        AnimatedVisibility(
+            s.pickOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { SendPicker(s) }
         AnimatedVisibility(
             s.aboutOpen,
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
