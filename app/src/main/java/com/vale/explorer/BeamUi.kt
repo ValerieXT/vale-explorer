@@ -98,7 +98,7 @@ private val beamPerms =
 
 /** Opsional: tanpa izin Bluetooth radar tetap jalan lewat Wi-Fi Direct saja, hanya lebih lambat. */
 private val blePerms =
-    if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE) else emptyArray()
+    if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT) else emptyArray()
 
 @Composable
 fun BeamScreen(s: AppState, req: BeamReq) {
@@ -181,22 +181,34 @@ private fun SendBody(s: AppState, req: BeamReq) {
     }
 }
 
-/** Bluetooth mati: radar hanya mengandalkan Wi-Fi Direct yang lambat. Ketuk untuk membuka pengaturan Bluetooth. */
+/** Status Bluetooth LE di bawah radar; kalau Bluetooth mati, ketuk untuk menyalakannya lewat dialog sistem. */
 @Composable
 private fun BtHint() {
     val p = pal
     val ctx = LocalContext.current
     val on by produceState(Beam.bluetoothOn(ctx)) { while (true) { value = Beam.bluetoothOn(ctx); kotlinx.coroutines.delay(1_000) } }
+    val status by Beam.bleStatus.collectAsState()
+    val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+    fun turnOn() {
+        runCatching { enable.launch(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+            .onFailure { runCatching { ctx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } }
+    }
+    // Sekali saat layar dibuka: tawarkan menyalakan Bluetooth, seperti aplikasi berbagi lain.
+    LaunchedEffect(Unit) { if (!Beam.bluetoothOn(ctx)) turnOn() }
     AnimatedVisibility(!on, enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
         Row(
             Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp).clip(RoundedCornerShape(14.dp)).background(p.warn.copy(alpha = 0.12f))
-                .press { runCatching { ctx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } }.padding(horizontal = 14.dp, vertical = 10.dp),
+                .press { turnOn() }.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Bluetooth, null, tint = p.warn, modifier = Modifier.size(18.dp))
             Text("Nyalakan Bluetooth agar perangkat muncul seketika di radar", fontSize = 13.sp, color = p.ink, lineHeight = 17.sp,
                 modifier = Modifier.padding(start = 10.dp))
         }
+    }
+    if (on && status.isNotEmpty()) Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Bluetooth, null, tint = p.ink3, modifier = Modifier.size(14.dp))
+        Text(status, fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(start = 4.dp), style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
 
@@ -401,7 +413,7 @@ private fun Progress(s: AppState, st: BeamSt, totalHint: Long) {
                 Spacer(Modifier.height(28.dp))
                 if (!st.send) {
                     Btn("Buka folder", Modifier.fillMaxWidth()) {
-                        s.beam = null; s.go(s.tab, "${Fs.home}/Download/Vale Explorer/Diterima")
+                        s.beam = null; s.go(s.tab, Beam.inbox().path)
                     }
                     Spacer(Modifier.height(8.dp))
                     Btn("Terima lagi", Modifier.fillMaxWidth(), primary = false) { Beam.readyAgain() }

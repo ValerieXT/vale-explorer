@@ -90,6 +90,9 @@ fun Home(s: AppState, t: Tab) {
                     ToolCard(Icons.Rounded.Send, "Kirim File", "Ke HP sekitar", p.accent, Modifier.weight(1f)) { s.pickOpen = true }
                     ToolCard(Icons.Rounded.Download, "Terima File", "Dari HP sekitar", p.ok, Modifier.weight(1f)) { s.receiveFiles() }
                 }
+                ToolCard(Icons.Rounded.Inbox, "File diterima", "Semua kiriman yang masuk", p.warn, Modifier.padding(top = 8.dp).fillMaxWidth()) {
+                    s.go(t, Beam.inbox().path)
+                }
             }
         }
 

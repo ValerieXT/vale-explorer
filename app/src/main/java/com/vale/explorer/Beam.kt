@@ -135,16 +135,28 @@ object Beam {
     private val BLE_NAME by lazy { android.os.ParcelUuid.fromString("0000fe11-0000-1000-8000-00805f9b34fb") }
     private var adCb: android.bluetooth.le.AdvertiseCallback? = null
     private var scanCb: android.bluetooth.le.ScanCallback? = null
-    private var bleAd: (() -> Unit)? = null // menyalakan siaran saat Bluetooth sudah siap
+    private var heard = 0
+
+    /** Keadaan Bluetooth yang tampil di layar, supaya jelas kenapa radar kosong. */
+    val bleStatus = MutableStateFlow("")
+
+    private fun blePermsOk(ctx: Context) = Build.VERSION.SDK_INT < 31 ||
+        listOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE)
+            .all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     private fun bt(ctx: Context): android.bluetooth.BluetoothAdapter? {
-        val ok = if (Build.VERSION.SDK_INT >= 31) listOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE)
-            .all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } else true
         val a = ctx.applicationContext.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
-        return a?.takeIf { ok && it.isEnabled }
+        return a?.takeIf { blePermsOk(ctx) && it.isEnabled }
     }
 
     fun bluetoothOn(ctx: Context) = runCatching { ctx.applicationContext.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true }.getOrDefault(false)
+
+    /** Masalah yang menghalangi BLE, atau null bila siap. Bluetooth yang dimatikan mengakhiri siaran/pemindaian, jadi keduanya dilupakan. */
+    private fun bleProblem(ctx: Context): String? = when {
+        !blePermsOk(ctx) -> "Izin Bluetooth belum diberi"
+        !bluetoothOn(ctx) -> { adCb = null; scanCb = null; "Bluetooth mati" }
+        else -> null
+    }
 
     /** Isi siaran: "VL" + pita + 2 huruf kode SSID + kata sandi 12 huruf (muat dalam 31 bita). */
     fun bleCreds(ssid: String, pass: String, band5: Boolean): ByteArray? {
@@ -159,8 +171,10 @@ object Beam {
     }
 
     private fun advertise(ctx: Context, name: String, creds: ByteArray) {
+        bleProblem(ctx)?.let { bleStatus.value = it; return }
         if (adCb != null) return
-        val ad = runCatching { bt(ctx)?.bluetoothLeAdvertiser }.getOrNull() ?: return
+        val ad = runCatching { bt(ctx)?.bluetoothLeAdvertiser }.getOrNull()
+            ?: run { bleStatus.value = "HP ini tidak bisa menyiarkan Bluetooth LE"; return }
         val set = android.bluetooth.le.AdvertiseSettings.Builder().setAdvertiseMode(android.bluetooth.le.AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(android.bluetooth.le.AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setConnectable(false).build()
         val data = android.bluetooth.le.AdvertiseData.Builder().addManufacturerData(BLE_ID, creds).build()
@@ -168,36 +182,50 @@ object Beam {
         while (nb.size > 25) { n--; nb = name.take(n).toByteArray() }
         val resp = android.bluetooth.le.AdvertiseData.Builder().addServiceData(BLE_NAME, nb).build()
         val cb = object : android.bluetooth.le.AdvertiseCallback() {
-            override fun onStartFailure(errorCode: Int) { if (adCb === this) adCb = null }
+            override fun onStartSuccess(settingsInEffect: android.bluetooth.le.AdvertiseSettings?) { bleStatus.value = "Siaran Bluetooth aktif" }
+            override fun onStartFailure(errorCode: Int) {
+                // Kode 3 = sudah berjalan; selain itu coba lagi di putaran berikutnya.
+                if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) return
+                if (adCb === this) adCb = null
+                bleStatus.value = "Siaran Bluetooth gagal (kode $errorCode)"
+            }
         }
         adCb = cb
-        runCatching { ad.startAdvertising(set, data, resp, cb) }.onFailure { adCb = null }
+        runCatching { ad.startAdvertising(set, data, resp, cb) }.onFailure { adCb = null; bleStatus.value = "Siaran Bluetooth gagal" }
     }
 
     private fun scanBle(ctx: Context) {
-        if (scanCb != null || Build.VERSION.SDK_INT < 29) return // sambung tanpa alamat butuh Android 10+
-        val sc = runCatching { bt(ctx)?.bluetoothLeScanner }.getOrNull() ?: return
-        val filter = android.bluetooth.le.ScanFilter.Builder().setManufacturerData(BLE_ID, "VL".toByteArray(), byteArrayOf(-1, -1)).build()
+        if (Build.VERSION.SDK_INT < 29) { bleStatus.value = "Radar Bluetooth butuh Android 10 ke atas"; return } // sambung tanpa alamat
+        bleProblem(ctx)?.let { bleStatus.value = it; return }
+        if (scanCb != null) { bleStatus.value = if (heard == 0) "Memindai Bluetooth" else "Memindai Bluetooth · $heard sinyal Vale"; return }
+        val sc = runCatching { bt(ctx)?.bluetoothLeScanner }.getOrNull() ?: run { bleStatus.value = "Pemindai Bluetooth tidak tersedia"; return }
+        // Tanpa filter perangkat keras: sebagian chip salah menyaring data pabrikan, jadi penyaringan dilakukan di sini.
         val set = android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         val cb = object : android.bluetooth.le.ScanCallback() {
             override fun onScanResult(callbackType: Int, r: android.bluetooth.le.ScanResult) {
                 val rec = r.scanRecord ?: return
                 val creds = rec.getManufacturerSpecificData(BLE_ID) ?: return
                 val name = rec.getServiceData(BLE_NAME)?.let { String(it) }
-                peerFromBle(creds, name)?.let { seen(it) }
+                peerFromBle(creds, name)?.let { heard++; seen(it) }
             }
-            override fun onScanFailed(errorCode: Int) { if (scanCb === this) scanCb = null }
+            override fun onScanFailed(errorCode: Int) {
+                if (scanCb === this) scanCb = null
+                bleStatus.value = "Pemindaian Bluetooth gagal (kode $errorCode)"
+            }
         }
-        scanCb = cb
-        runCatching { sc.startScan(listOf(filter), set, cb) }.onFailure { scanCb = null }
+        scanCb = cb; heard = 0
+        runCatching { sc.startScan(null, set, cb) }.onFailure { scanCb = null; bleStatus.value = "Pemindaian Bluetooth gagal" }
     }
 
     private fun stopBle(ctx: Context?) {
         val c = ctx ?: return
         adCb?.let { cb -> runCatching { bt(c)?.bluetoothLeAdvertiser?.stopAdvertising(cb) } }; adCb = null
         scanCb?.let { cb -> runCatching { bt(c)?.bluetoothLeScanner?.stopScan(cb) } }; scanCb = null
-        bleAd = null
+        bleStatus.value = ""
     }
+
+    /** Folder tempat file yang diterima disimpan. */
+    fun inbox() = File(Fs.home, "Download/Vale Explorer/Diterima").apply { mkdirs() }
 
     /** Catat penerima yang terlihat; daftar hanya diganti bila ada yang baru/berubah atau sudah >3 dtk, supaya tidak memicu gambar ulang terus. */
     private fun seen(p: Peer) {
@@ -265,7 +293,7 @@ object Beam {
             while (isActive) {
                 if (busy) { delay(1_000); continue }
                 if (tick % 10 == 0) call { m.discoverPeers(c, it) }
-                if (creds != null) advertise(ctx, name, creds)
+                if (creds != null) advertise(ctx, name, creds) else bleStatus.value = "Siaran Bluetooth tidak tersedia di HP ini"
                 tick++; delay(2_000)
             }
         }
@@ -310,7 +338,7 @@ object Beam {
         out.writeBoolean(yes); out.flush()
         if (!yes) { state.value = BeamSt.Ready(lastName, lastBand5, lastQr); return }
         busy = true; stopBle(appCtx)
-        val base = File(Fs.home, "Download/Vale Explorer/Diterima").apply { mkdirs() }
+        val base = inbox()
         val dests = files.map { (rel, size) -> unique(File(base, safe(rel))).also { it.parentFile?.mkdirs() } to size }
         val chans = dests.map { (f, size) -> RandomAccessFile(f, "rw").apply { setLength(size) }.channel }
         val sess = Session(chans, total, files.size)
