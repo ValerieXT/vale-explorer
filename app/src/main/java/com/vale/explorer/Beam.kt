@@ -52,7 +52,7 @@ data class Peer(val addr: String, val name: String, val ssid: String, val pass: 
 
 sealed interface BeamSt {
     data object Idle : BeamSt
-    data class Ready(val name: String, val band5: Boolean) : BeamSt
+    data class Ready(val name: String, val band5: Boolean, val qr: String = "") : BeamSt
     data class Ask(val from: String, val count: Int, val bytes: Long) : BeamSt
     data class Connecting(val to: String) : BeamSt
     data class Moving(val send: Boolean, val peer: String, val done: Long, val total: Long, val speed: Double, val file: String, val turbo: Boolean) : BeamSt
@@ -96,8 +96,21 @@ object Beam {
 
     fun wifiOn(ctx: Context) = runCatching { ctx.applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled }.getOrDefault(false)
 
+    /** Nama yang tampil di radar; nama perangkat tanpa huruf/angka (mis. ".......") diganti nama model. */
     fun deviceName(ctx: Context): String =
-        runCatching { Settings.Global.getString(ctx.contentResolver, "device_name") }.getOrNull()?.takeIf { it.isNotBlank() } ?: Build.MODEL
+        runCatching { Settings.Global.getString(ctx.contentResolver, "device_name") }.getOrNull()
+            ?.trim()?.takeIf { n -> n.any { it.isLetterOrDigit() } } ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+
+    /** Isi kode QR penerima: cukup untuk langsung bergabung ke grup Wi-Fi Direct-nya tanpa penemuan otomatis. */
+    fun qrText(name: String, ssid: String, pass: String, band5: Boolean): String =
+        Uri.Builder().scheme("vale").authority("beam").appendQueryParameter("n", name).appendQueryParameter("s", ssid)
+            .appendQueryParameter("p", pass).appendQueryParameter("b", if (band5) "5" else "2").build().toString()
+
+    fun peerFromQr(text: String): Peer? = runCatching {
+        val u = Uri.parse(text)
+        if (u.scheme != "vale" || u.host != "beam") return null
+        Peer("", u.getQueryParameter("n") ?: "Penerima", u.getQueryParameter("s")!!, u.getQueryParameter("p")!!, u.getQueryParameter("b") == "5", System.currentTimeMillis())
+    }.getOrNull()
 
     /** Pecah semua file menjadi blok; file kosong tetap ikut lewat manifest. */
     fun plan(sizes: List<Long>, block: Int = BLOCK): List<Block> = sizes.flatMapIndexed { i, size ->
@@ -156,7 +169,8 @@ object Beam {
             call { m.clearLocalServices(c, it) }
             call { m.addLocalService(c, WifiP2pDnsSdServiceInfo.newInstance("Vale", SVC, txt), it) }
             lastName = name; lastBand5 = band5
-            state.value = BeamSt.Ready(name, band5)
+            lastQr = qrText(name, grp.networkName, grp.passphrase ?: "", band5)
+            state.value = BeamSt.Ready(name, band5, lastQr)
             launch(Dispatchers.IO) { serve() }
             // Layanan hanya terlihat selama perangkat bisa ditemukan; penemuan berhenti sendiri setelah ~2 menit.
             while (isActive) { call { m.discoverPeers(c, it) }; delay(20_000) }
@@ -200,7 +214,7 @@ object Beam {
         state.value = BeamSt.Ask(from, files.size, total)
         val yes = withTimeoutOrNull(90_000) { ok.await() } ?: false
         out.writeBoolean(yes); out.flush()
-        if (!yes) { state.value = BeamSt.Ready(lastName, lastBand5); return }
+        if (!yes) { state.value = BeamSt.Ready(lastName, lastBand5, lastQr); return }
         val base = File(Fs.home, "Download/Vale Explorer/Diterima").apply { mkdirs() }
         val dests = files.map { (rel, size) -> unique(File(base, safe(rel))).also { it.parentFile?.mkdirs() } to size }
         val chans = dests.map { (f, size) -> RandomAccessFile(f, "rw").apply { setLength(size) }.channel }
@@ -219,9 +233,10 @@ object Beam {
 
     private var lastName = ""
     private var lastBand5 = false
+    private var lastQr = ""
 
     /** Setelah selesai menerima, kembali siap menerima lagi. */
-    fun readyAgain() { state.value = BeamSt.Ready(lastName, lastBand5) }
+    fun readyAgain() { state.value = BeamSt.Ready(lastName, lastBand5, lastQr) }
 
     private fun data(inp: DataInputStream) {
         val sess = session ?: return
@@ -266,11 +281,14 @@ object Beam {
         }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope = it }
         sc.launch {
+            call { m.clearServiceRequests(c, it) }
+            call { m.addServiceRequest(c, WifiP2pDnsSdServiceRequest.newInstance(), it) }
             while (isActive) {
-                call { m.clearServiceRequests(c, it) }
-                call { m.addServiceRequest(c, WifiP2pDnsSdServiceRequest.newInstance(), it) }
+                // Banyak HP hanya menjawab pencarian layanan selama pemindaian perangkat sedang berjalan.
+                call { m.discoverPeers(c, it) }
+                delay(1_500)
                 call { m.discoverServices(c, it) }
-                delay(10_000)
+                delay(8_000)
                 val now = System.currentTimeMillis()
                 peers.value = peers.value.filter { now - it.seen < 45_000 }
             }
@@ -286,6 +304,7 @@ object Beam {
             val cfg = if (Build.VERSION.SDK_INT >= 29) WifiP2pConfig.Builder().setNetworkName(peer.ssid).setPassphrase(peer.pass)
                 .setGroupOperatingBand(if (peer.band5) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build()
                 else WifiP2pConfig().apply { deviceAddress = peer.addr }
+            if (Build.VERSION.SDK_INT < 29 && peer.addr.isEmpty()) return@launch fail(IllegalStateException("Sambung lewat QR butuh Android 10 ke atas"))
             if (!call { m.connect(c, cfg, it) }) return@launch fail(IllegalStateException("Gagal menyambung ke ${peer.name}"))
             var host: String? = null
             repeat(60) { if (host == null) { delay(500); connInfo()?.takeIf { it.groupFormed }?.groupOwnerAddress?.hostAddress?.let { host = it } } }

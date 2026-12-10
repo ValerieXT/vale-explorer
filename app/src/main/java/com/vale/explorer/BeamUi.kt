@@ -59,6 +59,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -151,7 +155,16 @@ private fun SendBody(s: AppState, req: BeamReq) {
                 if (peers.isEmpty()) "Mencari penerima di sekitar…" else "Ketuk penerima untuk mengirim",
                 fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.Medium,
             )
-            Text("Penerima membuka Terima File di Vale Explorer", fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(top = 2.dp, bottom = 16.dp))
+            Text("Penerima membuka Terima File di Vale Explorer", fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+            // Cadangan kalau penerima tidak muncul di radar: pindai QR di layar penerima.
+            Row(
+                Modifier.padding(bottom = 12.dp).clip(RoundedCornerShape(20.dp)).background(p.accent.copy(alpha = 0.14f))
+                    .press { scanQr(ctx) { peer -> Beam.send(ctx, peer, req.files, turbo) } }.padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.QrCodeScanner, null, tint = p.accentInk, modifier = Modifier.size(18.dp))
+                Text("Pindai QR penerima", fontSize = 14.sp, color = p.accentInk, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp))
+            }
             TurboRow(turbo, turboOk) { turbo = it }
         } else Progress(s, st, total)
     }
@@ -256,8 +269,9 @@ private fun ReceiveBody(s: AppState) {
     val p = pal
     val st by Beam.state.collectAsState()
     when (val cur = st) {
-        is BeamSt.Idle, is BeamSt.Ready, is BeamSt.Ask -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Waves(p.accent, (cur as? BeamSt.Ready)?.name ?: "") }
+        is BeamSt.Idle, is BeamSt.Ready, is BeamSt.Ask -> Box(Modifier.fillMaxSize()) {
+          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) { Waves(p.accent, (cur as? BeamSt.Ready)?.name ?: "") }
             val ready = cur as? BeamSt.Ready
             Text(if (cur is BeamSt.Idle) "Menyiapkan Wi-Fi Direct…" else "Siap menerima", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
             if (ready != null) RawText(tr("Terlihat sebagai") + " " + ready.name, fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(top = 4.dp))
@@ -267,7 +281,10 @@ private fun ReceiveBody(s: AppState) {
                 Icon(Icons.Rounded.Bolt, null, tint = p.warn, modifier = Modifier.size(16.dp))
                 Text("Turbo siap (5 GHz)", fontSize = 12.sp, color = p.warn, fontWeight = FontWeight.Medium)
             } else Spacer(Modifier.height(24.dp))
-            AnimatedVisibility(cur is BeamSt.Ask, enter = slideInVertically(spring(1f, 500f)) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+            ready?.qr?.takeIf { it.isNotEmpty() }?.let { QrCard(it) }
+            Spacer(Modifier.height(120.dp))
+          }
+            AnimatedVisibility(cur is BeamSt.Ask, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(spring(1f, 500f)) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
                 (cur as? BeamSt.Ask)?.let { AskCard(it) }
             }
         }
@@ -280,7 +297,7 @@ private fun ReceiveBody(s: AppState) {
 private fun Waves(color: Color, name: String) {
     val inf = rememberInfiniteTransition(label = "waves")
     val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "t")
-    Box(Modifier.size(280.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2
             for (k in 0..2) {
@@ -386,4 +403,37 @@ private fun eta(st: BeamSt.Moving): String {
     if (st.speed < 1) return ""
     val s = ((st.total - st.done) / st.speed).roundToInt()
     return if (s <= 0) "" else " · sisa ${if (s >= 60) "${s / 60} mnt ${s % 60} dtk" else "$s dtk"}"
+}
+
+/** Kode QR penerima di atas latar putih (kontras tetap terbaca di tema gelap). */
+@Composable
+private fun QrCard(text: String) {
+    val p = pal
+    val img = remember(text) {
+        runCatching {
+            val m = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 0, 0, mapOf(com.google.zxing.EncodeHintType.MARGIN to 1))
+            val bmp = android.graphics.Bitmap.createBitmap(m.width, m.height, android.graphics.Bitmap.Config.ARGB_8888)
+            for (x in 0 until m.width) for (y in 0 until m.height) bmp.setPixel(x, y, if (m[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            bmp.asImageBitmap()
+        }.getOrNull()
+    } ?: return
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 4.dp)) {
+        Text("Tidak muncul di radar pengirim? Pindai QR ini", fontSize = 12.sp, color = p.ink3, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
+        Box(Modifier.clip(RoundedCornerShape(18.dp)).background(Color.White).padding(12.dp)) {
+            androidx.compose.foundation.Image(img, "Kode QR", Modifier.size(180.dp), filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
+        }
+    }
+}
+
+/** Pindai QR penerima dengan pemindai Google (tanpa izin kamera di aplikasi ini). */
+private fun scanQr(ctx: android.content.Context, onPeer: (Peer) -> Unit) {
+    val opts = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+        .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE).build()
+    com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(ctx, opts).startScan()
+        .addOnSuccessListener { b ->
+            val peer = b.rawValue?.let { Beam.peerFromQr(it) }
+            if (peer != null) onPeer(peer)
+            else android.widget.Toast.makeText(ctx, tr("Ini bukan QR Terima File Vale Explorer"), android.widget.Toast.LENGTH_SHORT).show()
+        }
+        .addOnFailureListener { e -> android.widget.Toast.makeText(ctx, e.message ?: tr("Pemindai QR tidak tersedia"), android.widget.Toast.LENGTH_SHORT).show() }
 }
