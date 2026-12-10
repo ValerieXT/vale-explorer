@@ -584,6 +584,18 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     // ---------- Kirim File / Terima File ----------
 
     var beam by mutableStateOf<BeamReq?>(null)
+    var pickOpen by mutableStateOf(false)
+
+    /** Dari layar Pilih File: file/folder diperluas, aplikasi diekspor jadi APK/APKS, lalu radar Kirim File dibuka. */
+    fun sendSelection(items: List<FItem>, apps: List<AppInfo>) = scope.launch {
+        busy = "Menyiapkan"
+        val files = withContext(Dispatchers.IO) {
+            val dir = java.io.File(act.cacheDir, "apk-beam").apply { deleteRecursively() }
+            Beam.expand(items) + apps.map { Apps.export(it, dir) }.map { Outgoing(it.path, it.name, it.length()) }
+        }
+        busy = null
+        if (files.isEmpty()) toast("Tidak ada file yang bisa dikirim") else beam = BeamReq(true, files)
+    }
 
     fun receiveFiles() { beam = BeamReq(send = false) }
 
@@ -592,18 +604,6 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val files = withContext(Dispatchers.IO) { Beam.expand(items) }
         busy = null
         if (files.isEmpty()) toast("Tidak ada file yang bisa dikirim") else beam = BeamReq(true, files)
-    }
-
-    /** Dari pemilih file sistem: nama dan ukuran dibaca dari penyedia dokumen. */
-    fun sendUris(uris: List<Uri>) = scope.launch {
-        val files = withContext(Dispatchers.IO) {
-            uris.mapNotNull { u ->
-                act.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
-                    if (!c.moveToFirst()) null else Outgoing(u.toString(), c.getString(0) ?: "file", c.getLong(1))
-                }
-            }
-        }
-        if (files.isNotEmpty()) beam = BeamReq(true, files)
     }
 
     fun sendApps(apps: List<AppInfo>) = scope.launch {

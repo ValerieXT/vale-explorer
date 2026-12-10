@@ -123,6 +123,11 @@ fun ExplorerApp(s: AppState) {
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AppsScreen(s) }
+        AnimatedVisibility(
+            s.pickOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { SendPicker(s) }
         val beamReq = s.beam
         val lastBeam = remember { mutableStateOf<BeamReq?>(null) }
         if (beamReq != null) lastBeam.value = beamReq
