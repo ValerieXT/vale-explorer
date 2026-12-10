@@ -542,7 +542,7 @@ private fun SelectionBar(s: AppState, t: Tab) {
             BarAction(Icons.Rounded.DriveFileMove, "Pindah") { s.cut(t, move = true) }
             BarAction(Icons.Rounded.DriveFileRenameOutline, "Ganti nama", enabled = one != null) { s.askRename(t) }
             if (s.inTrash(t)) BarAction(Icons.Rounded.RestoreFromTrash, "Pulihkan") { s.restore(t) }
-            else BarAction(Icons.Rounded.DeleteOutline, "Sampah", tint = p.bad) { s.trash(t) }
+            else BarAction(Icons.Rounded.DeleteOutline, "Hapus", tint = p.bad) { s.askRemove(t) }
             Box(Modifier.weight(1f)) {
                 BarItem(Icons.Rounded.MoreHoriz, "Lainnya") { more = true }
                 Menu(more, { more = false }) {
@@ -644,6 +644,33 @@ private fun Dialogs(s: AppState) {
             title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium) },
             text = { Text(d.text, color = p.ink2, fontSize = 14.sp) },
             confirmButton = { TextButton({ s.dialog = null; d.onOk() }) { Text(d.action, color = p.bad, fontWeight = FontWeight.Medium) } },
+            dismissButton = { TextButton({ s.dialog = null }) { Text("Batal", color = p.ink2) } },
+        )
+        is Dlg.Choice -> AlertDialog(
+            onDismissRequest = { s.dialog = null },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    d.options.forEach { o ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface2)
+                                .rowPress { s.dialog = null; o.run() }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (o.danger) Icons.Rounded.DeleteForever else Icons.Rounded.DeleteOutline, null,
+                                tint = if (o.danger) p.bad else p.ink2, modifier = Modifier.size(22.dp),
+                            )
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Text(o.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (o.danger) p.bad else p.ink)
+                                Text(o.sub, fontSize = 12.sp, color = p.ink3, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
             dismissButton = { TextButton({ s.dialog = null }) { Text("Batal", color = p.ink2) } },
         )
         is Dlg.Props -> {

@@ -41,6 +41,8 @@ class MediaOpen(val kind: Kind, val items: List<FItem>, val start: Int)
 sealed interface Dlg {
     class Input(val title: String, val initial: String, val action: String, val selectBase: Boolean = false, val onOk: (String) -> Unit) : Dlg
     class Confirm(val title: String, val text: String, val action: String, val onOk: () -> Unit) : Dlg
+    class Choice(val title: String, val options: List<Opt>) : Dlg
+    class Opt(val label: String, val sub: String, val danger: Boolean = false, val run: () -> Unit)
     class Props(val item: FItem) : Dlg
     class Compress(val items: List<FItem>, val dir: String, val name: String) : Dlg
     class Password(val title: String, val onOk: (String) -> Unit) : Dlg
@@ -94,6 +96,8 @@ private fun Fs.labelOf(p: String) = when (p) {
     else -> if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
 }
 
+private const val TRASH_DAYS = 30
+
 class AppState(private val act: ComponentActivity, private val scope: CoroutineScope, startPath: String?) {
     private val prefs = act.getSharedPreferences("vale", Context.MODE_PRIVATE)
 
@@ -116,6 +120,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     /** Pengguna sedang memasangkan; begitu tersambung, Mode ADB langsung aktif. */
     private var pairing = false
     private val trashIndex = act.getSharedPreferences("trash", Context.MODE_PRIVATE)
+    private val trashTime = act.getSharedPreferences("trash_time", Context.MODE_PRIVATE)
 
     var hasAccess by mutableStateOf(hasAllFiles()); private set
     var clip by mutableStateOf<Clip?>(null)
@@ -138,6 +143,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     private var searchJob: Job? = null
 
     init {
+        purgeTrash()
         when (prefs.getString("priv", null) ?: if (prefs.getBoolean("root", false)) "ROOT" else "NONE") {
             "ROOT" -> if (rootPresent) setRoot(true, quiet = true)
             "ADB" -> { Fs.priv = Priv.ADB; priv = Priv.ADB }
@@ -582,8 +588,39 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         val what = if (items.size == 1) "“${items[0].name}”" else "${items.size} item"
         dialog = Dlg.Confirm("Hapus permanen $what?", "Tindakan ini tidak bisa dibatalkan. File tidak masuk ke Sampah.", "Hapus") {
             t.selected.clear()
-            task(TaskKind.DELETE, items.map { it.path }, null, measure = { 0 }) { tk ->
-                items.forEach { Fs.delete(it.path, tk); trashIndex.edit().remove(it.path).apply() }
+            deleteNow(items)
+        }
+    }
+
+    private fun deleteNow(items: List<FItem>) {
+        task(TaskKind.DELETE, items.map { it.path }, null, measure = { 0 }) { tk ->
+            items.forEach { Fs.delete(it.path, tk); trashIndex.edit().remove(it.path).apply(); trashTime.edit().remove(it.path).apply() }
+        }
+    }
+
+    /** Tombol hapus: pilih masuk Sampah (terhapus otomatis setelah 30 hari) atau hapus permanen. */
+    fun askRemove(t: Tab) {
+        if (inTrash(t)) return askDelete(t)
+        val items = t.selected.values.toList()
+        if (items.isEmpty()) return
+        val what = if (items.size == 1) "“${items[0].name}”" else "${items.size} item"
+        dialog = Dlg.Choice("Hapus $what?", listOf(
+            Dlg.Opt("Pindahkan ke Sampah", "Masih bisa dipulihkan. Terhapus permanen otomatis setelah 30 hari") { trash(t) },
+            Dlg.Opt("Hapus permanen", "Langsung dihapus, tidak bisa dibatalkan", danger = true) { t.selected.clear(); deleteNow(items) },
+        ))
+    }
+
+    /** Isi Sampah yang sudah lebih dari 30 hari dihapus permanen saat aplikasi dibuka. */
+    private fun purgeTrash() = scope.launch(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val items = runCatching { Fs.list(Fs.trash).first }.getOrDefault(emptyList())
+        items.forEach { f ->
+            val at = trashTime.getLong(f.path, 0L)
+            // Item lama tanpa catatan waktu mulai dihitung sekarang.
+            if (at == 0L) trashTime.edit().putLong(f.path, now).apply()
+            else if (now - at > TRASH_DAYS * 86_400_000L) {
+                runCatching { Fs.delete(f.path) }
+                trashIndex.edit().remove(f.path).apply(); trashTime.edit().remove(f.path).apply()
             }
         }
     }
@@ -598,7 +635,11 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         t.selected.clear()
         val paths = items.map { it.path }
         task(TaskKind.TRASH, paths, "Sampah", measure = { if (paths.all { sameVolume(it, Fs.trash) }) 0 else Fs.totalBytes(paths) }) { tk ->
-            items.forEach { f -> trashIndex.edit().putString(Fs.toTrash(f.path, tk), Fs.parent(f.path)).apply() }
+            items.forEach { f ->
+                val at = Fs.toTrash(f.path, tk)
+                trashIndex.edit().putString(at, Fs.parent(f.path)).apply()
+                trashTime.edit().putLong(at, System.currentTimeMillis()).apply()
+            }
         }
     }
 
@@ -608,14 +649,14 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         task(TaskKind.RESTORE, items.map { it.path }, "lokasi asal", measure = { 0 }) { tk ->
             items.forEach { f ->
                 Fs.transfer(f.path, trashIndex.getString(f.path, null) ?: Fs.home, move = true, tk = tk)
-                trashIndex.edit().remove(f.path).apply()
+                trashIndex.edit().remove(f.path).apply(); trashTime.edit().remove(f.path).apply()
             }
         }
     }
 
     fun askEmptyTrash() {
         dialog = Dlg.Confirm("Kosongkan Sampah?", "Semua isi Sampah dihapus permanen.", "Kosongkan") {
-            task(TaskKind.DELETE, listOf(Fs.trash), null, measure = { 0 }) { tk -> Fs.delete(Fs.trash, tk); trashIndex.edit().clear().apply() }
+            task(TaskKind.DELETE, listOf(Fs.trash), null, measure = { 0 }) { tk -> Fs.delete(Fs.trash, tk); trashIndex.edit().clear().apply(); trashTime.edit().clear().apply() }
         }
     }
 

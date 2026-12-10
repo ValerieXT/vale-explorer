@@ -68,7 +68,7 @@ fun BoxScope.FabMenu(s: AppState, t: Tab) {
         FabAction(Icons.Rounded.SelectAll, "Pilih semua", true) { s.selectAll(t) },
         if (s.inTrash(t)) FabAction(Icons.Rounded.RestoreFromTrash, "Pulihkan", sel, why = needSel) { s.restore(t) }
         else FabAction(Icons.Rounded.DeleteOutline, "Sampah", sel, why = needSel) { s.trash(t) },
-        FabAction(Icons.Rounded.DeleteForever, "Hapus", sel, danger = true, why = needSel) { s.askDelete(t) },
+        FabAction(Icons.Rounded.DeleteForever, "Hapus", sel, danger = true, why = needSel) { s.askRemove(t) },
         FabAction(Icons.Rounded.ContentCut, "Pindah", sel, why = needSel) { s.cut(t, move = true) },
         FabAction(Icons.Rounded.SwapVert, "Urutkan", true) { s.sortOpen = true },
         FabAction(Icons.Rounded.NoteAdd, "File baru", true) { s.askNew(t, false) },
