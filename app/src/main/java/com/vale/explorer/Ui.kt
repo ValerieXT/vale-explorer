@@ -69,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -96,8 +97,10 @@ internal val thumbIo = Dispatchers.IO.limitedParallelism(4)
 @Composable
 fun ExplorerApp(s: AppState) {
     val p = pal
+    // Layar di belakang popup pratinjau diburamkan (Android 12+; versi lama cukup digelapkan).
+    val blur by androidx.compose.animation.core.animateDpAsState(if (s.preview != null) 18.dp else 0.dp, tween(220), label = "blur")
     Box(Modifier.fillMaxSize().background(p.bg)) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().blur(blur).windowInsetsPadding(WindowInsets.safeDrawing)) {
             TabStrip(s)
             val t = s.tab
             key(t.id) { TabPage(s, t) }
@@ -163,8 +166,8 @@ fun ExplorerApp(s: AppState) {
         if (pv != null) lastPv.value = pv
         AnimatedVisibility(
             pv != null,
-            enter = slideInVertically(navSpring) { it / 8 } + fadeIn(tween(180)),
-            exit = slideOutVertically(navSpring) { it / 8 } + fadeOut(tween(140)),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(160)),
         ) { lastPv.value?.let { SelectionPreview(s, it) } }
 
         val v = s.viewer
@@ -482,7 +485,13 @@ fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false, compact: B
                 .height(if (compact) 44.dp else 60.dp).padding(start = 16.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FileIcon(f, if (compact) 28.dp else 40.dp)
+            // Tahan thumbnail: popup pratinjau item ini. Ketuk biasa sama dengan mengetuk barisnya.
+            Box(
+                Modifier.clip(RoundedCornerShape(10.dp)).press(onLong = {
+                    hap.performHapticFeedback(HapticFeedbackType.LongPress)
+                    s.preview = SelPreview(t, listOf(f))
+                }) { if (selMode) s.toggle(t, f) else s.open(t, f) },
+            ) { FileIcon(f, if (compact) 28.dp else 40.dp) }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 RawText(f.name, fontSize = if (compact) 14.sp else 15.sp, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!compact) Text(

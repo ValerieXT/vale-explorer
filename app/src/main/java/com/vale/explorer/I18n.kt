@@ -318,7 +318,7 @@ object I18n {
         "Versi Shizuku terlalu lama" to "Shizuku version is too old",
         "Wireless debugging belum aktif. Nyalakan di Opsi pengembang." to "Wireless debugging is off. Turn it on in Developer options.",
         "Yang baru" to "What's new",
-        "Pratinjau" to "Preview", "Lihat" to "View", "Dipilih" to "Selected", "Tidak dipilih" to "Not selected", "dipilih" to "selected",
+        "Pratinjau" to "Preview", "Pilih" to "Select", "Lihat" to "View", "Dipilih" to "Selected", "Tidak dipilih" to "Not selected", "dipilih" to "selected",
         "Durasi" to "Duration", "Resolusi" to "Resolution", "Isi" to "Contents",
         "Akses" to "Access", "Alternatif" to "Alternative", "Analisis" to "Analysis", "Arsip" to "Archive", "Bagikan" to "Share",
         "Batal" to "Cancel", "Beranda" to "Home", "Berikutnya" to "Next", "Bersih" to "Clean", "Buat" to "Create", "Buka" to "Open",

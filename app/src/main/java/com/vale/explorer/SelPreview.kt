@@ -6,7 +6,15 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,28 +78,46 @@ import java.io.File
 class SelPreview(val tab: Tab, val items: List<FItem>)
 
 /**
- * Pratinjau item yang dipilih sebelum disalin, dipindah, dikirim, atau dihapus, supaya tidak salah pilih.
+ * Popup pratinjau di tengah layar, dengan layar di belakangnya diburamkan (lihat [ExplorerApp]).
+ * Dibuka dari tombol Lihat di bar seleksi (semua item terpilih) atau dengan menahan thumbnail satu item.
  * Geser kiri/kanan antar item: foto tampil utuh, video bisa diputar, folder dan file lain menampilkan keterangannya.
- * Tombol di tiap halaman melepas atau memilih kembali item itu.
+ * Tombol di tiap halaman memilih atau melepas item itu, supaya tidak salah salin, pindah, kirim, atau hapus.
+ * Ketuk di luar kartu atau tombol kembali untuk menutup.
  */
 @Composable
-fun SelectionPreview(s: AppState, pv: SelPreview) {
+fun AnimatedVisibilityScope.SelectionPreview(s: AppState, pv: SelPreview) {
     val p = pal
     val t = pv.tab
     val items = pv.items
     val pager = rememberPagerState { items.size }
     BackHandler { s.preview = null }
-    Column(Modifier.fillMaxSize().background(p.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconBtn(Icons.Rounded.Close, "Tutup") { s.preview = null }
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text("Pratinjau", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
-                RawText("${t.selected.size} ${I18n.tr("dipilih")}", fontSize = 12.sp, color = p.ink3)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // Latar gelap di belakang kartu: ketuk untuk menutup. Kartu di atasnya menerima ketukannya sendiri.
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).pointerInput(Unit) { detectTapGestures { s.preview = null } })
+        Column(
+            Modifier.animateEnterExit(
+                enter = scaleIn(spring(dampingRatio = 1f, stiffness = 500f), initialScale = 0.9f),
+                exit = scaleOut(spring(dampingRatio = 1f, stiffness = 700f), targetScale = 0.94f),
+            )
+                .fillMaxWidth(0.88f).fillMaxHeight(0.74f)
+                .shadow(24.dp, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(24.dp)).background(p.surface),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pratinjau", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
+                    val n = t.selected.size
+                    RawText(
+                        if (items.size > 1) "${pager.currentPage + 1} / ${items.size}" + if (n > 0) " · $n ${I18n.tr("dipilih")}" else ""
+                        else if (n > 0) "$n ${I18n.tr("dipilih")}" else "",
+                        fontSize = 12.sp, color = p.ink3,
+                    )
+                }
+                IconBtn(Icons.Rounded.Close, "Tutup") { s.preview = null }
             }
-            RawText("${pager.currentPage + 1} / ${items.size}", fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(end = 12.dp))
-        }
-        HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1, key = { items[it].path }) { i ->
-            PreviewPage(s, t, items[i], current = pager.currentPage == i)
+            HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1, key = { items[it].path }) { i ->
+                PreviewPage(s, t, items[i], current = pager.currentPage == i)
+            }
         }
     }
 }
@@ -100,21 +126,21 @@ fun SelectionPreview(s: AppState, pv: SelPreview) {
 private fun PreviewPage(s: AppState, t: Tab, f: FItem, current: Boolean) {
     val p = pal
     val on = t.selected.containsKey(f.path)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(top = 8.dp)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
+            Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
             contentAlignment = Alignment.Center,
         ) {
             when (f.kind) {
                 Kind.IMAGE -> PreviewImage(f)
                 Kind.VIDEO -> PreviewVideo(f, current)
-                else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(72.dp))
+                else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(64.dp))
             }
         }
-        RawText(f.name, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.padding(top = 16.dp))
+        RawText(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.padding(top = 14.dp))
         Facts(f)
-        Row(Modifier.padding(top = 16.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill(if (on) "Dipilih" else "Tidak dipilih", if (on) Icons.Rounded.Check else null, on) { s.toggle(t, f) }
+        Row(Modifier.padding(top = 14.dp, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill(if (on) "Dipilih" else "Pilih", if (on) Icons.Rounded.Check else null, on) { s.toggle(t, f) }
             // Penampil bawaan (foto, video/audio, PDF) tampil di atas pratinjau.
             if (f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.AUDIO || f.kind == Kind.PDF) Pill("Buka", Icons.Rounded.OpenInFull, false) { s.openFile(f) }
         }
