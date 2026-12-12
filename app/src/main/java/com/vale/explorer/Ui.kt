@@ -56,7 +56,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -404,7 +403,7 @@ private fun Folder(s: AppState, t: Tab, path: String) {
     val l = t.listings[path]
     val sort = s.sortOf(path)
     val items = remember(l, s.showHidden, sort) { l?.let { s.arrange(it.items, path) } }
-    PullToRefreshBox(isRefreshing = t.refreshing && l != null, onRefresh = { s.load(t, path) }, modifier = Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
         when {
             l == null || items == null -> Spinner()
             l.error != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

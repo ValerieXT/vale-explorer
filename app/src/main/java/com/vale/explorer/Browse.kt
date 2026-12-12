@@ -5,7 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -89,10 +91,18 @@ fun FileList(
     header: @Composable () -> Unit = {}, footer: (@Composable () -> Unit)? = null,
 ) {
     val mode = s.viewMode
-    Box(Modifier.fillMaxSize()) {
+    // Pindah daftar <-> kisi lewat cubitan: pertahankan item yang sedang terlihat.
+    var wasGrid by remember { mutableStateOf(mode.grid) }
+    LaunchedEffect(mode.grid) {
+        if (wasGrid != mode.grid) {
+            if (mode.grid) grid.scrollToItem(list.firstVisibleItemIndex) else list.scrollToItem(grid.firstVisibleItemIndex)
+            wasGrid = mode.grid
+        }
+    }
+    Box(Modifier.fillMaxSize().pinchView(s)) {
         if (mode.grid) {
             LazyVerticalGrid(
-                GridCells.Adaptive(if (mode == ViewMode.LARGE) 156.dp else 100.dp),
+                GridCells.Adaptive(s.tileDp.dp),
                 Modifier.fillMaxSize().dragSelect(s, t, items, { o ->
                     grid.layoutInfo.visibleItemsInfo.firstOrNull {
                         o.x.toInt() in it.offset.x until it.offset.x + it.size.width && o.y.toInt() in it.offset.y until it.offset.y + it.size.height
@@ -129,6 +139,62 @@ fun FileList(
     }
 }
 
+private const val TILE_MIN = 84f
+private const val TILE_MAX = 220f
+private const val TILE_LARGE = 140f
+
+/**
+ * Cubit dua jari untuk mengganti ukuran tampilan, dari kecil ke besar: Ringkas, Daftar, Kisi, Ikon besar.
+ * Di mode kisi ukuran kotak mengikuti cubitan secara halus; di mode daftar cubitan yang cukup jauh
+ * memindah ke mode berikutnya. Daftar ikut membesar/mengecil sedikit selama dicubit sebagai umpan balik.
+ */
+private fun Modifier.pinchView(s: AppState): Modifier = composed {
+    val hap = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val preview = remember { Animatable(1f) }
+    graphicsLayer {
+        scaleX = preview.value; scaleY = preview.value
+        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+    }.pointerInput(s) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var acc = 1f // cubitan terkumpul sejak pergantian mode terakhir
+            var pinched = false
+            do {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                if (ev.changes.count { it.pressed } < 2) continue
+                pinched = true
+                val z = ev.calculateZoom()
+                ev.changes.forEach { it.consume() }
+                val m = s.viewMode
+                acc = if (m.grid) acc * z else (acc * z).coerceIn(0.7f, 1.4f)
+                var switched = true
+                if (m.grid) {
+                    val want = s.tileDp * z
+                    when {
+                        want >= TILE_MIN -> { acc = 1f; switched = false; s.zoomView(if (want >= TILE_LARGE) ViewMode.LARGE else ViewMode.GRID, want.coerceAtMost(TILE_MAX)) }
+                        acc < 0.8f -> s.zoomView(ViewMode.LIST)
+                        else -> { switched = false; s.zoomView(ViewMode.GRID, TILE_MIN) }
+                    }
+                    if (switched || (m == ViewMode.GRID) != (s.viewMode == ViewMode.GRID)) hap.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } else when {
+                    acc > 1.3f && m == ViewMode.LIST -> s.zoomView(ViewMode.GRID, TILE_MIN)
+                    acc > 1.3f -> s.zoomView(ViewMode.LIST)
+                    acc < 0.77f && m == ViewMode.LIST -> s.zoomView(ViewMode.COMPACT)
+                    else -> switched = false
+                }
+                if (switched) { acc = 1f; if (!m.grid) hap.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                val v = if (s.viewMode.grid) 1f else acc.coerceIn(0.94f, 1.06f)
+                scope.launch { preview.snapTo(v) }
+            } while (currentEvent.changes.any { it.pressed })
+            if (pinched) {
+                s.saveView()
+                scope.launch { preview.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 400f)) }
+            }
+        }
+    }
+}
+
 /**
  * Geser untuk memilih seperti di iOS. Dalam mode pilih, geser menyamping di atas item memilih (atau melepas) rentang
  * dari item awal sampai item di bawah jari. Tahan item lalu geser ke arah mana pun juga memilih rentang.
@@ -158,6 +224,7 @@ private fun Modifier.dragSelect(
                     if (!ch.pressed) return@awaitEachGesture
                     val d = ch.position - down.position
                     if (d.getDistance() < viewConfiguration.touchSlop) continue
+                    if (currentEvent.changes.size > 1) return@awaitEachGesture
                     held = ch.uptimeMillis >= longAt && t.selected.isNotEmpty()
                     if (!held && !(wasSel && abs(d.x) > abs(d.y))) return@awaitEachGesture
                     ch.consume(); pos = ch.position
@@ -314,9 +381,7 @@ fun CategoryPage(s: AppState, t: Tab, path: String) {
         l?.items?.let { if (c == Cat.LARGE) it else s.arrange(it, path) }
     }
     val byFolder = s.catByFolder && dir == null && c != Cat.LARGE
-    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-        isRefreshing = t.refreshing && l != null, onRefresh = { s.load(t, path) }, modifier = Modifier.fillMaxSize(),
-    ) {
+    Box(Modifier.fillMaxSize()) {
         if (items == null) Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.weight(1f)) { Spinner() }
             Text("Memindai penyimpanan…", fontSize = 13.sp, color = p.ink3, modifier = Modifier.padding(bottom = 120.dp))
