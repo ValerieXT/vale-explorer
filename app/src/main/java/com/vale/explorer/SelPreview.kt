@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,10 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -99,7 +96,7 @@ fun AnimatedVisibilityScope.SelectionPreview(s: AppState, pv: SelPreview) {
                 enter = scaleIn(spring(dampingRatio = 1f, stiffness = 500f), initialScale = 0.9f),
                 exit = scaleOut(spring(dampingRatio = 1f, stiffness = 700f), targetScale = 0.94f),
             )
-                .fillMaxWidth(0.88f).fillMaxHeight(0.74f)
+                .fillMaxWidth(0.88f).fillMaxHeight(0.82f)
                 .shadow(24.dp, RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp)).background(p.surface),
         ) {
@@ -126,9 +123,10 @@ fun AnimatedVisibilityScope.SelectionPreview(s: AppState, pv: SelPreview) {
 private fun PreviewPage(s: AppState, t: Tab, f: FItem, current: Boolean) {
     val p = pal
     val on = t.selected.containsKey(f.path)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(top = 8.dp)) {
+    // Media mengisi semua sisa tinggi kartu (foto/video tegak jadi tinggi); rincian rapat di bawah.
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 8.dp)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
+            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
             contentAlignment = Alignment.Center,
         ) {
             when (f.kind) {
@@ -137,9 +135,12 @@ private fun PreviewPage(s: AppState, t: Tab, f: FItem, current: Boolean) {
                 else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(64.dp))
             }
         }
-        RawText(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.padding(top = 14.dp))
+        RawText(
+            f.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp),
+        )
         Facts(f)
-        Row(Modifier.padding(top = 14.dp, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.padding(top = 10.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill(if (on) "Dipilih" else "Pilih", if (on) Icons.Rounded.Check else null, on) { s.toggle(t, f) }
             // Penampil bawaan (foto, video/audio, PDF) tampil di atas pratinjau.
             if (f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.AUDIO || f.kind == Kind.PDF) Pill("Buka", Icons.Rounded.OpenInFull, false) { s.openFile(f) }
@@ -230,12 +231,12 @@ private fun Facts(f: FItem) {
         add("Lokasi" to (Fs.parent(f.path) ?: "/"))
         addAll(extra)
     }
-    Column(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface)) {
+    Column(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface)) {
         rows.forEachIndexed { i, (k, v) ->
             if (i > 0) HorizontalDivider(color = p.line, thickness = 0.5.dp, modifier = Modifier.padding(start = 14.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
-                Text(k, fontSize = 14.sp, color = p.ink3, modifier = Modifier.width(96.dp))
-                RawText(v, fontSize = 14.sp, color = p.ink, modifier = Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Text(k, fontSize = 13.sp, color = p.ink3, modifier = Modifier.width(80.dp))
+                RawText(v, fontSize = 13.sp, color = p.ink, maxLines = 2, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -258,8 +259,11 @@ private fun details(ctx: Context, f: FItem): List<Pair<String, String>> = runCat
             try {
                 r.setDataSource(Fs.readable(ctx, f).path)
                 val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                // Video tegak disimpan mendatar dengan tanda rotasi: tukar supaya resolusi sesuai tampilan.
+                val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val vw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val vh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                val (w, h) = if (rot % 180 == 0) vw to vh else vh to vw
                 listOfNotNull(
                     ms?.let { "Durasi" to duration(it) },
                     if (w != null && h != null) "Resolusi" to "$w × $h" else null,
