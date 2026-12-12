@@ -5,9 +5,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.animation.core.animate
+import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.ln
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -140,56 +143,93 @@ fun FileList(
 }
 
 private const val TILE_MIN = 84f
-private const val TILE_MAX = 220f
 private const val TILE_LARGE = 140f
+private const val GRID_PAD = 12f
+private const val GRID_GAP = 6f
+
+/*
+ * Tingkat ukuran tampilan, dari kecil ke besar: 0 = Ringkas, 1 = Daftar, 2.. = Kisi dengan kolom makin sedikit
+ * (kotak makin besar). Ukuran tiap tingkat (dp) dipakai untuk mencocokkan besar cubitan dengan tingkat terdekat.
+ */
+private fun maxCols(w: Float) = ((w - 2 * GRID_PAD + GRID_GAP) / (TILE_MIN + GRID_GAP)).toInt().coerceAtLeast(2)
+private fun cellOf(w: Float, cols: Int) = (w - 2 * GRID_PAD - GRID_GAP * (cols - 1)) / cols
+private fun levelCols(w: Float, l: Int) = maxCols(w) - (l - 2)
+private fun levelSize(w: Float, l: Int) = when (l) { 0 -> 44f; 1 -> 60f; else -> cellOf(w, levelCols(w, l)) }
+private fun levelNow(s: AppState, w: Float): Int {
+    if (!s.viewMode.grid) return if (s.viewMode == ViewMode.COMPACT) 0 else 1
+    val cols = ((w - 2 * GRID_PAD + GRID_GAP) / (s.tileDp + GRID_GAP)).toInt().coerceIn(2, maxCols(w))
+    return 2 + maxCols(w) - cols
+}
+private fun applyLevel(s: AppState, w: Float, l: Int) {
+    when (l) {
+        0 -> s.zoomView(ViewMode.COMPACT)
+        1 -> s.zoomView(ViewMode.LIST)
+        else -> {
+            val cols = levelCols(w, l)
+            // Sedikit di bawah batas supaya GridCells.Adaptive menghasilkan tepat [cols] kolom.
+            val tile = (w - 2 * GRID_PAD + GRID_GAP) / cols - GRID_GAP - 0.5f
+            s.zoomView(if (cellOf(w, cols) >= TILE_LARGE) ViewMode.LARGE else ViewMode.GRID, tile)
+        }
+    }
+    s.saveView()
+}
 
 /**
- * Cubit dua jari untuk mengganti ukuran tampilan, dari kecil ke besar: Ringkas, Daftar, Kisi, Ikon besar.
- * Di mode kisi ukuran kotak mengikuti cubitan secara halus; di mode daftar cubitan yang cukup jauh
- * memindah ke mode berikutnya. Daftar ikut membesar/mengecil sedikit selama dicubit sebagai umpan balik.
+ * Cubit dua jari untuk mengganti ukuran tampilan, seperti galeri Foto di iOS.
+ * Selama dicubit, isi membesar/mengecil mengikuti jari dari titik tengah cubitan tanpa menyusun ulang tata letak.
+ * Saat jari diangkat, tingkat yang ukurannya paling dekat dengan besar cubitan dipasang, lalu sisa skalanya
+ * meluruh ke 1 dengan pegas tanpa pantulan, jadi tidak ada lompatan.
  */
 private fun Modifier.pinchView(s: AppState): Modifier = composed {
     val hap = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val preview = remember { Animatable(1f) }
-    graphicsLayer {
-        scaleX = preview.value; scaleY = preview.value
-        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var fade by remember { mutableFloatStateOf(1f) }
+    var origin by remember { mutableStateOf(androidx.compose.ui.graphics.TransformOrigin.Center) }
+    var settle by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    clipToBounds().graphicsLayer {
+        scaleX = zoom; scaleY = zoom; alpha = fade; transformOrigin = origin
     }.pointerInput(s) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            var acc = 1f // cubitan terkumpul sejak pergantian mode terakhir
+            var scale = 1f
             var pinched = false
             do {
                 val ev = awaitPointerEvent(PointerEventPass.Initial)
                 if (ev.changes.count { it.pressed } < 2) continue
-                pinched = true
-                val z = ev.calculateZoom()
-                ev.changes.forEach { it.consume() }
-                val m = s.viewMode
-                acc = if (m.grid) acc * z else (acc * z).coerceIn(0.7f, 1.4f)
-                var switched = true
-                if (m.grid) {
-                    val want = s.tileDp * z
-                    when {
-                        want >= TILE_MIN -> { acc = 1f; switched = false; s.zoomView(if (want >= TILE_LARGE) ViewMode.LARGE else ViewMode.GRID, want.coerceAtMost(TILE_MAX)) }
-                        acc < 0.8f -> s.zoomView(ViewMode.LIST)
-                        else -> { switched = false; s.zoomView(ViewMode.GRID, TILE_MIN) }
-                    }
-                    if (switched || (m == ViewMode.GRID) != (s.viewMode == ViewMode.GRID)) hap.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                } else when {
-                    acc > 1.3f && m == ViewMode.LIST -> s.zoomView(ViewMode.GRID, TILE_MIN)
-                    acc > 1.3f -> s.zoomView(ViewMode.LIST)
-                    acc < 0.77f && m == ViewMode.LIST -> s.zoomView(ViewMode.COMPACT)
-                    else -> switched = false
+                if (!pinched) {
+                    pinched = true
+                    settle?.cancel()
+                    scale = zoom // lanjut dari skala yang sedang meluruh, tanpa lompatan
+                    fade = 1f
+                    val c = ev.calculateCentroid(useCurrent = true)
+                    if (c != Offset.Unspecified) origin = androidx.compose.ui.graphics.TransformOrigin(c.x / size.width, c.y / size.height)
                 }
-                if (switched) { acc = 1f; if (!m.grid) hap.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                val v = if (s.viewMode.grid) 1f else acc.coerceIn(0.94f, 1.06f)
-                scope.launch { preview.snapTo(v) }
+                // Di luar 0,4x-2,5x cubitan makin berat, seperti karet.
+                val raw = scale * ev.calculateZoom()
+                scale = when {
+                    raw > 2.5f -> 2.5f + (raw - 2.5f) * 0.25f
+                    raw < 0.4f -> 0.4f - (0.4f - raw) * 0.25f
+                    else -> raw
+                }
+                zoom = scale
+                ev.changes.forEach { it.consume() }
             } while (currentEvent.changes.any { it.pressed })
-            if (pinched) {
-                s.saveView()
-                scope.launch { preview.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 400f)) }
+            if (!pinched) return@awaitEachGesture
+            val w = size.width / density
+            val from = levelNow(s, w)
+            val want = levelSize(w, from) * scale
+            val top = 2 + maxCols(w) - 2
+            val to = (0..top).minBy { abs(ln(levelSize(w, it) / want)) }
+            val residual = scale * levelSize(w, from) / levelSize(w, to)
+            if (to != from) {
+                applyLevel(s, w, to)
+                hap.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            settle = scope.launch {
+                val spec = androidx.compose.animation.core.spring<Float>(dampingRatio = 1f, stiffness = 320f)
+                launch { animate(residual, 1f, animationSpec = spec) { v, _ -> zoom = v } }
+                if (to != from) animate(0.35f, 1f, animationSpec = spec) { v, _ -> fade = v }
             }
         }
     }
