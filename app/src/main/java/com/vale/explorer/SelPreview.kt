@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -119,28 +122,67 @@ fun AnimatedVisibilityScope.SelectionPreview(s: AppState, pv: SelPreview) {
     }
 }
 
+/** Keterangan yang perlu membaca file, plus rasio lebar/tinggi media (null kalau bukan foto/video). */
+private class Info(val aspect: Float?, val rows: List<Pair<String, String>>)
+
+/**
+ * Tegak: media di atas mengisi sisa tinggi, keterangan rapat di bawah.
+ * Mendatar: media di kiri, keterangan di kanan. Lebar media mengikuti rasionya (video mendatar melebar, foto tegak menyempit),
+ * keterangan mengambil sisanya tapi selalu minimal [INFO_MIN].
+ */
 @Composable
 private fun PreviewPage(s: AppState, t: Tab, f: FItem, current: Boolean) {
-    val p = pal
-    val on = t.selected.containsKey(f.path)
-    // Media mengisi semua sisa tinggi kartu (foto/video tegak jadi tinggi); rincian rapat di bawah.
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 8.dp)) {
-        Box(
-            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
-            contentAlignment = Alignment.Center,
-        ) {
-            when (f.kind) {
-                Kind.IMAGE -> PreviewImage(f)
-                Kind.VIDEO -> PreviewVideo(f, current)
-                else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(64.dp))
+    val ctx = LocalContext.current
+    val info by produceState(Info(null, emptyList()), f.path) { value = withContext(Dispatchers.IO) { details(ctx, f) } }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 8.dp)) {
+        if (maxWidth > maxHeight) {
+            val gap = 14.dp
+            val room = maxWidth - INFO_MIN - gap
+            val fit = maxHeight * (info.aspect ?: 1f)
+            val mediaW = minOf(room, fit).coerceAtLeast(maxWidth * 0.35f)
+            Row(Modifier.fillMaxSize().padding(bottom = 14.dp)) {
+                Media(f, current, Modifier.width(mediaW).fillMaxHeight())
+                Column(Modifier.weight(1f).padding(start = gap).verticalScroll(rememberScrollState())) {
+                    Details(s, t, f, info)
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Media(f, current, Modifier.fillMaxWidth().weight(1f))
+                Details(s, t, f, info, Modifier.padding(top = 10.dp, bottom = 14.dp))
             }
         }
+    }
+}
+
+private val INFO_MIN = 200.dp
+
+@Composable
+private fun Media(f: FItem, current: Boolean, modifier: Modifier) {
+    val p = pal
+    Box(
+        modifier.clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (f.kind) {
+            Kind.IMAGE -> PreviewImage(f)
+            Kind.VIDEO -> PreviewVideo(f, current)
+            else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(64.dp))
+        }
+    }
+}
+
+@Composable
+private fun Details(s: AppState, t: Tab, f: FItem, info: Info, modifier: Modifier = Modifier) {
+    val p = pal
+    val on = t.selected.containsKey(f.path)
+    Column(modifier) {
         RawText(
             f.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp),
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
-        Facts(f)
-        Row(Modifier.padding(top = 10.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Facts(f, info.rows)
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill(if (on) "Dipilih" else "Pilih", if (on) Icons.Rounded.Check else null, on) { s.toggle(t, f) }
             // Penampil bawaan (foto, video/audio, PDF) tampil di atas pratinjau.
             if (f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.AUDIO || f.kind == Kind.PDF) Pill("Buka", Icons.Rounded.OpenInFull, false) { s.openFile(f) }
@@ -220,10 +262,8 @@ private fun VideoBox(f: FItem) {
 }
 
 @Composable
-private fun Facts(f: FItem) {
+private fun Facts(f: FItem, extra: List<Pair<String, String>>) {
     val p = pal
-    val ctx = LocalContext.current
-    val extra by produceState<List<Pair<String, String>>>(emptyList(), f.path) { value = withContext(Dispatchers.IO) { details(ctx, f) } }
     val rows = buildList {
         add("Jenis" to if (f.isDir) I18n.tr("Folder") else f.ext.uppercase().ifEmpty { "File" })
         if (!f.isDir) add("Ukuran" to Fs.size(f.size))
@@ -243,16 +283,22 @@ private fun Facts(f: FItem) {
 }
 
 /** Keterangan tambahan yang perlu membaca file: isi folder, resolusi foto, durasi dan resolusi video/audio. */
-private fun details(ctx: Context, f: FItem): List<Pair<String, String>> = runCatching {
+private fun details(ctx: Context, f: FItem): Info = runCatching {
     when {
-        f.isDir -> listOfNotNull(
+        f.isDir -> Info(null, listOfNotNull(
             File(f.path).list()?.size?.let { "Isi" to "$it item" },
             "Ukuran" to Fs.size(Fs.sizeOf(f.path)),
-        )
+        ))
         f.kind == Kind.IMAGE -> {
+            val path = Fs.readable(ctx, f).path
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(Fs.readable(ctx, f).path, o)
-            if (o.outWidth > 0) listOf("Resolusi" to "${o.outWidth} × ${o.outHeight}") else emptyList()
+            BitmapFactory.decodeFile(path, o)
+            // Foto kamera tegak sering disimpan mendatar dengan tanda EXIF: tukar sisi seperti tampilannya.
+            val turned = runCatching {
+                android.media.ExifInterface(path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) in 5..8
+            }.getOrDefault(false)
+            val (w, h) = if (turned) o.outHeight to o.outWidth else o.outWidth to o.outHeight
+            if (w > 0 && h > 0) Info(w.toFloat() / h, listOf("Resolusi" to "$w × $h")) else Info(null, emptyList())
         }
         f.kind == Kind.VIDEO || f.kind == Kind.AUDIO -> {
             val r = MediaMetadataRetriever()
@@ -264,17 +310,22 @@ private fun details(ctx: Context, f: FItem): List<Pair<String, String>> = runCat
                 val vw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
                 val vh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 val (w, h) = if (rot % 180 == 0) vw to vh else vh to vw
-                listOfNotNull(
-                    ms?.let { "Durasi" to duration(it) },
-                    if (w != null && h != null) "Resolusi" to "$w × $h" else null,
+                val wf = w?.toFloatOrNull()
+                val hf = h?.toFloatOrNull()
+                Info(
+                    if (wf != null && hf != null && hf > 0f) wf / hf else null,
+                    listOfNotNull(
+                        ms?.let { "Durasi" to duration(it) },
+                        if (w != null && h != null) "Resolusi" to "$w × $h" else null,
+                    ),
                 )
             } finally {
                 r.release()
             }
         }
-        else -> emptyList()
+        else -> Info(null, emptyList())
     }
-}.getOrDefault(emptyList())
+}.getOrDefault(Info(null, emptyList()))
 
 private fun duration(ms: Long): String {
     val sec = ms / 1000
