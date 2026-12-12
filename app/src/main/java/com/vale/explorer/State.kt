@@ -16,7 +16,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -248,16 +247,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     fun chooseLang(l: Lang) { lang = l; I18n.active = I18n.resolve(l); prefs.edit().putString("lang", l.name).apply() }
     private val langInit = run { I18n.active = I18n.resolve(lang) }
     var viewMode by mutableStateOf(runCatching { ViewMode.valueOf(prefs.getString("view", "LIST")!!) }.getOrDefault(ViewMode.LIST)); private set
-    /** Lebar kotak di mode kisi (dp); berubah halus saat dicubit dua jari. */
-    var tileDp by mutableFloatStateOf(prefs.getFloat("tile", if (viewMode == ViewMode.LARGE) 156f else 100f)); private set
-    fun chooseView(v: ViewMode) {
-        viewMode = v
-        if (v.grid) tileDp = if (v == ViewMode.LARGE) 156f else 100f
-        saveView()
-    }
-    /** Dipakai cubit dua jari: ubah tampilan tanpa menyimpan, simpan dengan [saveView] saat jari diangkat. */
-    fun zoomView(v: ViewMode, tile: Float = tileDp) { viewMode = v; tileDp = tile }
-    fun saveView() { prefs.edit().putString("view", viewMode.name).putFloat("tile", tileDp).apply() }
+    fun chooseView(v: ViewMode) { viewMode = v; prefs.edit().putString("view", v.name).apply() }
     fun toggleHidden() { showHidden = !showHidden; prefs.edit().putBoolean("hidden", showHidden).apply() }
     fun setSort(path: String?, by: SortBy) {
         val (cur, asc) = sortOf(path)
