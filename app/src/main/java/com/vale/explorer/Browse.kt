@@ -5,7 +5,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlinx.coroutines.coroutineScope
+import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -84,7 +92,13 @@ fun FileList(
     Box(Modifier.fillMaxSize()) {
         if (mode.grid) {
             LazyVerticalGrid(
-                GridCells.Adaptive(if (mode == ViewMode.LARGE) 156.dp else 100.dp), Modifier.fillMaxSize(), grid,
+                GridCells.Adaptive(if (mode == ViewMode.LARGE) 156.dp else 100.dp),
+                Modifier.fillMaxSize().dragSelect(s, t, items, { o ->
+                    grid.layoutInfo.visibleItemsInfo.firstOrNull {
+                        o.x.toInt() in it.offset.x until it.offset.x + it.size.width && o.y.toInt() in it.offset.y until it.offset.y + it.size.height
+                    }?.key as? String
+                }) { grid.scrollBy(it) },
+                grid,
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -97,7 +111,12 @@ fun FileList(
             val first by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex } }
             FastScroller(total, shown, first, grid.isScrollInProgress, Modifier.align(Alignment.TopEnd)) { grid.scrollToItem(it) }
         } else {
-            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 96.dp)) {
+            LazyColumn(
+                Modifier.fillMaxSize().dragSelect(s, t, items, { o ->
+                    list.layoutInfo.visibleItemsInfo.firstOrNull { o.y.toInt() in it.offset until it.offset + it.size }?.key as? String
+                }) { list.scrollBy(it) },
+                list, contentPadding = PaddingValues(bottom = 96.dp),
+            ) {
                 item(key = "header") { header() }
                 rows(s, t, items, mode == ViewMode.COMPACT, showPath)
                 if (footer != null) item(key = "footer") { footer() }
@@ -106,6 +125,90 @@ fun FileList(
             val shown by remember(list) { derivedStateOf { list.layoutInfo.visibleItemsInfo.size } }
             val first by remember(list) { derivedStateOf { list.firstVisibleItemIndex } }
             FastScroller(total, shown, first, list.isScrollInProgress, Modifier.align(Alignment.TopEnd)) { list.scrollToItem(it) }
+        }
+    }
+}
+
+/**
+ * Geser untuk memilih seperti di iOS. Dalam mode pilih, geser menyamping di atas item memilih (atau melepas) rentang
+ * dari item awal sampai item di bawah jari. Tahan item lalu geser ke arah mana pun juga memilih rentang.
+ * Geser vertikal biasa tetap menggulir. Daftar ikut bergulir saat jari dekat tepi atas atau bawah.
+ * [hit] memberi path item di titik layar, [scrollBy] menggulir daftar.
+ */
+private fun Modifier.dragSelect(
+    s: AppState, t: Tab, items: List<FItem>, hit: (Offset) -> String?, scrollBy: suspend (Float) -> Unit,
+): Modifier = composed {
+    val hap = LocalHapticFeedback.current
+    val itemsNow by rememberUpdatedState(items)
+    val hitNow by rememberUpdatedState(hit)
+    val scrollNow by rememberUpdatedState(scrollBy)
+    pointerInput(t) {
+        val edge = 64.dp.toPx()
+        coroutineScope {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val anchor = hitNow(down.position) ?: return@awaitEachGesture
+                val wasSel = t.selected.isNotEmpty()
+                val longAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                var held = false
+                var pos = down.position
+                // Tunggu sampai niatnya jelas: geser menyamping saat mode pilih, atau tahan lalu geser.
+                while (true) {
+                    val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                    if (!ch.pressed) return@awaitEachGesture
+                    val d = ch.position - down.position
+                    if (d.getDistance() < viewConfiguration.touchSlop) continue
+                    held = ch.uptimeMillis >= longAt && t.selected.isNotEmpty()
+                    if (!held && !(wasSel && abs(d.x) > abs(d.y))) return@awaitEachGesture
+                    ch.consume(); pos = ch.position
+                    break
+                }
+                // Tahan sudah memilih item awal lewat ketukan lama; geser menyamping membalik status item awal.
+                val add = if (held) t.selected.containsKey(anchor) else !t.selected.containsKey(anchor)
+                val list = itemsNow
+                val base = HashMap(t.selected)
+                val index = HashMap<String, Int>(list.size * 2).also { m -> list.forEachIndexed { i, f -> m[f.path] = i } }
+                val a = index[anchor] ?: return@awaitEachGesture
+                var lo = a
+                var hi = a
+                fun paint(cur: Int) {
+                    val nlo = minOf(a, cur)
+                    val nhi = maxOf(a, cur)
+                    for (i in minOf(lo, nlo)..maxOf(hi, nhi)) {
+                        val f = list[i]
+                        if (if (i in nlo..nhi) add else base.containsKey(f.path)) t.selected[f.path] = f else t.selected.remove(f.path)
+                    }
+                    if (nlo != lo || nhi != hi) hap.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    lo = nlo; hi = nhi
+                }
+                paint(a)
+                if (!held) hap.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val auto = launch {
+                    while (true) {
+                        val v = when {
+                            pos.y < edge -> pos.y - edge
+                            pos.y > size.height - edge -> pos.y - (size.height - edge)
+                            else -> 0f
+                        }
+                        if (v != 0f) {
+                            scrollNow(v * 0.3f)
+                            hitNow(pos)?.let { index[it] }?.let { paint(it) }
+                        }
+                        delay(16)
+                    }
+                }
+                try {
+                    while (true) {
+                        val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        ch.consume()
+                        if (!ch.pressed) break
+                        pos = ch.position
+                        hitNow(pos)?.let { index[it] }?.let { paint(it) }
+                    }
+                } finally {
+                    auto.cancel()
+                }
+            }
         }
     }
 }
