@@ -682,6 +682,7 @@ private fun Dialogs(s: AppState) {
             val bad = name.isEmpty() || name.contains('/') || name == "." || name == ".."
             AlertDialog(
                 onDismissRequest = { s.dialog = null },
+                modifier = Modifier.swipeDown { s.dialog = null },
                 shape = RoundedCornerShape(20.dp),
                 title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium) },
                 text = {
@@ -698,6 +699,7 @@ private fun Dialogs(s: AppState) {
         }
         is Dlg.Confirm -> AlertDialog(
             onDismissRequest = { s.dialog = null },
+            modifier = Modifier.swipeDown { s.dialog = null },
             shape = RoundedCornerShape(20.dp),
             title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium) },
             text = { Text(d.text, color = p.ink2, fontSize = 14.sp) },
@@ -752,6 +754,7 @@ private fun Dialogs(s: AppState) {
             }
             AlertDialog(
                 onDismissRequest = { s.dialog = null },
+                modifier = Modifier.swipeDown { s.dialog = null },
                 shape = RoundedCornerShape(20.dp),
                 title = { RawText(f.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 text = {
@@ -772,6 +775,7 @@ private fun Dialogs(s: AppState) {
             var v by remember(d) { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { s.dialog = null },
+                modifier = Modifier.swipeDown { s.dialog = null },
                 shape = RoundedCornerShape(20.dp),
                 title = { Text(d.title, fontSize = 18.sp, fontWeight = FontWeight.Medium) },
                 text = {
@@ -800,6 +804,7 @@ private fun CompressDialog(s: AppState, d: Dlg.Compress) {
     var verify by remember(d) { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = { s.dialog = null },
+        modifier = Modifier.swipeDown { s.dialog = null },
         shape = RoundedCornerShape(20.dp),
         title = { Text("Kompres ${if (d.items.size == 1) "1 item" else "${d.items.size} item"}", fontSize = 18.sp, fontWeight = FontWeight.Medium) },
         text = {

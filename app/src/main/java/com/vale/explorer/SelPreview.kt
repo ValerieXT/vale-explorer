@@ -99,6 +99,7 @@ fun AnimatedVisibilityScope.SelectionPreview(s: AppState, pv: SelPreview) {
                 enter = scaleIn(spring(dampingRatio = 1f, stiffness = 500f), initialScale = 0.9f),
                 exit = scaleOut(spring(dampingRatio = 1f, stiffness = 700f), targetScale = 0.94f),
             )
+                .swipeDown { s.preview = null }
                 .fillMaxWidth(0.88f).fillMaxHeight(0.82f)
                 .shadow(24.dp, RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp)).background(p.surface),
@@ -237,7 +238,8 @@ private fun PreviewVideo(f: FItem, current: Boolean) {
 private fun VideoBox(f: FItem) {
     val ctx = LocalContext.current
     val player = remember {
-        ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)).build()
+        ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
+            .setSeekBackIncrementMs(5_000).setSeekForwardIncrementMs(5_000).build()
     }
     LaunchedEffect(f.path) {
         val file = withContext(Dispatchers.IO) { Fs.readable(ctx, f) }

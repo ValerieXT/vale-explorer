@@ -161,6 +161,7 @@ fun MediaPlayerScreen(s: AppState, m: MediaOpen) {
         ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
             // File lokal: mulai putar setelah 250 ms data, tidak menunggu buffer besar.
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2_500, 30_000, 250, 500).build())
+            .setSeekBackIncrementMs(5_000).setSeekForwardIncrementMs(5_000)
             .build()
     }
     var listOpen by remember { mutableStateOf(false) }

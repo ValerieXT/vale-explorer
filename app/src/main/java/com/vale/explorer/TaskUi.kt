@@ -115,6 +115,7 @@ private fun TaskSheet(t: FileTask, others: List<FileTask>) {
         Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(10.dp)
+            .swipeDown { Tasks.expanded = false }
             .shadow(28.dp, RoundedCornerShape(28.dp))
             .clip(RoundedCornerShape(28.dp))
             .background(p.surface)
