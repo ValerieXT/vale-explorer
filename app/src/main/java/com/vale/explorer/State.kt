@@ -135,6 +135,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var busy by mutableStateOf<String?>(null)
     var dialog by mutableStateOf<Dlg?>(null)
     var viewer by mutableStateOf<FItem?>(null)
+    var preview by mutableStateOf<SelPreview?>(null)
     var openMedia by mutableStateOf<MediaOpen?>(null)
     var pdf by mutableStateOf<FItem?>(null)
     var archive by mutableStateOf<FItem?>(null)

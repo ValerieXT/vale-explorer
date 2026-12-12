@@ -1,0 +1,255 @@
+package com.vale.explorer
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.view.LayoutInflater
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Item terpilih yang sedang dipratinjau; daftarnya dibekukan saat dibuka supaya item yang dilepas tetap bisa dipilih lagi. */
+class SelPreview(val tab: Tab, val items: List<FItem>)
+
+/**
+ * Pratinjau item yang dipilih sebelum disalin, dipindah, dikirim, atau dihapus, supaya tidak salah pilih.
+ * Geser kiri/kanan antar item: foto tampil utuh, video bisa diputar, folder dan file lain menampilkan keterangannya.
+ * Tombol di tiap halaman melepas atau memilih kembali item itu.
+ */
+@Composable
+fun SelectionPreview(s: AppState, pv: SelPreview) {
+    val p = pal
+    val t = pv.tab
+    val items = pv.items
+    val pager = rememberPagerState { items.size }
+    BackHandler { s.preview = null }
+    Column(Modifier.fillMaxSize().background(p.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconBtn(Icons.Rounded.Close, "Tutup") { s.preview = null }
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Text("Pratinjau", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = p.ink)
+                RawText("${t.selected.size} ${I18n.tr("dipilih")}", fontSize = 12.sp, color = p.ink3)
+            }
+            RawText("${pager.currentPage + 1} / ${items.size}", fontSize = 14.sp, color = p.ink2, modifier = Modifier.padding(end = 12.dp))
+        }
+        HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1, key = { items[it].path }) { i ->
+            PreviewPage(s, t, items[i], current = pager.currentPage == i)
+        }
+    }
+}
+
+@Composable
+private fun PreviewPage(s: AppState, t: Tab, f: FItem, current: Boolean) {
+    val p = pal
+    val on = t.selected.containsKey(f.path)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (f.kind) {
+                Kind.IMAGE -> PreviewImage(f)
+                Kind.VIDEO -> PreviewVideo(f, current)
+                else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(72.dp))
+            }
+        }
+        RawText(f.name, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.padding(top = 16.dp))
+        Facts(f)
+        Row(Modifier.padding(top = 16.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill(if (on) "Dipilih" else "Tidak dipilih", if (on) Icons.Rounded.Check else null, on) { s.toggle(t, f) }
+            // Penampil bawaan (foto, video/audio, PDF) tampil di atas pratinjau.
+            if (f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.AUDIO || f.kind == Kind.PDF) Pill("Buka", Icons.Rounded.OpenInFull, false) { s.openFile(f) }
+        }
+    }
+}
+
+@Composable
+private fun Pill(label: String, icon: ImageVector?, on: Boolean, onClick: () -> Unit) {
+    val p = pal
+    Row(
+        Modifier.clip(CircleShape).background(if (on) p.accent else p.surface2).press(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(icon, null, tint = if (on) p.onAccent else p.ink, modifier = Modifier.size(18.dp).padding(end = 2.dp))
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (on) p.onAccent else p.ink, modifier = Modifier.padding(start = 4.dp))
+    }
+}
+
+@Composable
+private fun PreviewImage(f: FItem) {
+    val ctx = LocalContext.current
+    val bmp by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
+        withContext(Dispatchers.IO) { decode(ctx, f) }?.let { value = it.asImageBitmap() }
+    }
+    val b = bmp
+    if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) else Spinner()
+}
+
+/** Gambar sampul dulu; pemutar baru dibuat saat diketuk dan dilepas lagi kalau pindah halaman. */
+@Composable
+private fun PreviewVideo(f: FItem, current: Boolean) {
+    var play by remember(f.path) { mutableStateOf(false) }
+    LaunchedEffect(current) { if (!current) play = false }
+    if (play) {
+        VideoBox(f)
+        return
+    }
+    val thumb by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
+        if (value == null) value = withContext(Dispatchers.IO) { Thumbs.load(f) }?.asImageBitmap()
+    }
+    Box(Modifier.fillMaxSize().press { play = true }, contentAlignment = Alignment.Center) {
+        thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+        Box(Modifier.size(64.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.PlayArrow, "Putar", tint = Color.White, modifier = Modifier.size(36.dp))
+        }
+    }
+}
+
+@Composable
+private fun VideoBox(f: FItem) {
+    val ctx = LocalContext.current
+    val player = remember {
+        ExoPlayer.Builder(ctx, NextRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)).build()
+    }
+    LaunchedEffect(f.path) {
+        val file = withContext(Dispatchers.IO) { Fs.readable(ctx, f) }
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        player.prepare()
+        player.play()
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    AndroidView(
+        factory = {
+            (LayoutInflater.from(it).inflate(R.layout.player_view, null) as PlayerView).apply {
+                this.player = player
+                useController = true
+                setShowNextButton(false)
+                setShowPreviousButton(false)
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun Facts(f: FItem) {
+    val p = pal
+    val ctx = LocalContext.current
+    val extra by produceState<List<Pair<String, String>>>(emptyList(), f.path) { value = withContext(Dispatchers.IO) { details(ctx, f) } }
+    val rows = buildList {
+        add("Jenis" to if (f.isDir) I18n.tr("Folder") else f.ext.uppercase().ifEmpty { "File" })
+        if (!f.isDir) add("Ukuran" to Fs.size(f.size))
+        add("Diubah" to Fs.date(f.modified))
+        add("Lokasi" to (Fs.parent(f.path) ?: "/"))
+        addAll(extra)
+    }
+    Column(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface)) {
+        rows.forEachIndexed { i, (k, v) ->
+            if (i > 0) HorizontalDivider(color = p.line, thickness = 0.5.dp, modifier = Modifier.padding(start = 14.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
+                Text(k, fontSize = 14.sp, color = p.ink3, modifier = Modifier.width(96.dp))
+                RawText(v, fontSize = 14.sp, color = p.ink, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Keterangan tambahan yang perlu membaca file: isi folder, resolusi foto, durasi dan resolusi video/audio. */
+private fun details(ctx: Context, f: FItem): List<Pair<String, String>> = runCatching {
+    when {
+        f.isDir -> listOfNotNull(
+            File(f.path).list()?.size?.let { "Isi" to "$it item" },
+            "Ukuran" to Fs.size(Fs.sizeOf(f.path)),
+        )
+        f.kind == Kind.IMAGE -> {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(Fs.readable(ctx, f).path, o)
+            if (o.outWidth > 0) listOf("Resolusi" to "${o.outWidth} × ${o.outHeight}") else emptyList()
+        }
+        f.kind == Kind.VIDEO || f.kind == Kind.AUDIO -> {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(Fs.readable(ctx, f).path)
+                val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                listOfNotNull(
+                    ms?.let { "Durasi" to duration(it) },
+                    if (w != null && h != null) "Resolusi" to "$w × $h" else null,
+                )
+            } finally {
+                r.release()
+            }
+        }
+        else -> emptyList()
+    }
+}.getOrDefault(emptyList())
+
+private fun duration(ms: Long): String {
+    val sec = ms / 1000
+    val h = sec / 3600
+    val m = sec % 3600 / 60
+    val s = sec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}

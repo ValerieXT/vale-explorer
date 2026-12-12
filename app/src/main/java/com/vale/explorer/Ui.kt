@@ -157,6 +157,16 @@ fun ExplorerApp(s: AppState) {
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { lastArc.value?.let { ArchiveViewer(s, it) } }
 
+        // Pratinjau item terpilih; penampil penuh (tombol Buka) tampil di atasnya.
+        val pv = s.preview
+        val lastPv = remember { mutableStateOf<SelPreview?>(null) }
+        if (pv != null) lastPv.value = pv
+        AnimatedVisibility(
+            pv != null,
+            enter = slideInVertically(navSpring) { it / 8 } + fadeIn(tween(180)),
+            exit = slideOutVertically(navSpring) { it / 8 } + fadeOut(tween(140)),
+        ) { lastPv.value?.let { SelectionPreview(s, it) } }
+
         val v = s.viewer
         val last = remember { mutableStateOf<FItem?>(null) }
         if (v != null) last.value = v
@@ -573,6 +583,7 @@ private fun SelectionBar(s: AppState, t: Tab) {
     Column(Modifier.fillMaxWidth().background(p.surface)) {
         HorizontalDivider(color = p.line, thickness = 0.5.dp)
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            BarAction(Icons.Rounded.Visibility, "Lihat") { s.preview = SelPreview(t, items) }
             BarAction(Icons.Rounded.ContentCopy, "Salin") { s.cut(t, move = false) }
             BarAction(Icons.Rounded.DriveFileMove, "Pindah") { s.cut(t, move = true) }
             BarAction(Icons.Rounded.DriveFileRenameOutline, "Ganti nama", enabled = one != null) { s.askRename(t) }
