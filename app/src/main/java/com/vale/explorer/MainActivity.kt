@@ -1,5 +1,9 @@
 package com.vale.explorer
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 
 class MainActivity : ComponentActivity() {
@@ -17,6 +22,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         state = AppState(this, lifecycleScope, intent.getStringExtra(EXTRA_PATH))
+        // Perbarui daftar penyimpanan di beranda saat kartu SD, flashdisk, atau HDD USB dicolok/dicabut.
+        val mounts = IntentFilter().apply {
+            listOf(Intent.ACTION_MEDIA_MOUNTED, Intent.ACTION_MEDIA_UNMOUNTED, Intent.ACTION_MEDIA_REMOVED,
+                Intent.ACTION_MEDIA_BAD_REMOVAL, Intent.ACTION_MEDIA_EJECT).forEach(::addAction)
+            addDataScheme("file")
+        }
+        ContextCompat.registerReceiver(this, mountRx, mounts, ContextCompat.RECEIVER_EXPORTED)
         setContent {
             val dark = when (state.theme) {
                 Theme.LIGHT -> false
@@ -37,6 +49,15 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         PipHook.onLeave?.invoke()
+    }
+
+    private val mountRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { state.loadVols() }
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(mountRx)
+        super.onDestroy()
     }
 
     override fun onResume() {

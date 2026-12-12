@@ -7,6 +7,7 @@ import android.media.ThumbnailUtils
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
@@ -391,15 +392,44 @@ object Fs {
 
     // ---------- penyimpanan ----------
 
-    fun volumes(ctx: Context): List<Vol> =
-        ctx.getExternalFilesDirs(null).filterNotNull().mapIndexedNotNull { i, f ->
-            val p = f.path.substringBefore("/Android/data")
-            runCatching {
-                val st = StatFs(p)
-                if (i == 0) Vol("Penyimpanan internal", "Internal", p, st.totalBytes, st.availableBytes)
-                else Vol(if (i == 1) "Kartu SD" else "Penyimpanan ${i + 1}", "SD", p, st.totalBytes, st.availableBytes)
-            }.getOrNull()
+    /** Volume terakhir yang terbaca, untuk memberi nama akar kartu SD/USB di judul folder. */
+    @Volatile var knownVols: List<Vol> = emptyList(); private set
+
+    /**
+     * Semua penyimpanan yang terpasang: internal, kartu SD, flashdisk dan HDD USB (OTG).
+     * StorageManager memuat volume USB yang tidak selalu muncul di getExternalFilesDirs.
+     */
+    fun volumes(ctx: Context): List<Vol> {
+        val sm = ctx.getSystemService(StorageManager::class.java)
+        val found = LinkedHashMap<String, Pair<String?, Boolean>>() // jalur -> (deskripsi, USB?)
+        runCatching {
+            sm.storageVolumes.filter { it.state == Environment.MEDIA_MOUNTED || it.state == Environment.MEDIA_MOUNTED_READ_ONLY }
+                .forEach { v ->
+                    val dir = if (Build.VERSION.SDK_INT >= 30) v.directory?.path
+                    else runCatching { v.javaClass.getMethod("getPath").invoke(v) as String }.getOrNull()
+                    val desc = v.getDescription(ctx)
+                    if (dir != null) found[dir] = desc to desc.contains("USB", ignoreCase = true)
+                }
         }
+        ctx.getExternalFilesDirs(null).filterNotNull().forEach { found.putIfAbsent(it.path.substringBefore("/Android/data"), null to false) }
+        // Cadangan bila StorageManager tidak memberi jalur: akar volume di /storage selain emulated/self.
+        File("/storage").listFiles()?.filter { it.isDirectory && it.name != "emulated" && it.name != "self" && it.canRead() }
+            ?.forEach { found.putIfAbsent(it.path, null to false) }
+        found.remove("/storage/emulated")
+
+        var sd = 0; var usb = 0
+        return found.entries.sortedBy { if (it.key == home) 0 else 1 }.map { (p, info) ->
+            val (desc, isUsb) = info
+            val st = runCatching { StatFs(p) }.getOrNull()
+            val total = st?.totalBytes ?: 0L
+            val free = st?.availableBytes ?: 0L
+            when {
+                p == home -> Vol("Penyimpanan internal", "Internal", p, total, free)
+                isUsb -> { usb++; Vol(desc?.takeIf { it.isNotBlank() } ?: "USB ${usb}", "USB", p, total, free) }
+                else -> { sd++; Vol(desc?.takeIf { it.isNotBlank() } ?: if (sd == 1) "Kartu SD" else "Penyimpanan ${sd + 1}", "SD", p, total, free) }
+            }
+        }.also { knownVols = it }
+    }
 
     /** Total ukuran foto, video, audio dari MediaStore: cepat, tanpa memindai seluruh penyimpanan. */
     fun mediaSizes(ctx: Context): LongArray {

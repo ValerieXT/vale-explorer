@@ -80,7 +80,7 @@ fun Home(s: AppState, t: Tab) {
                 s.vols.firstOrNull()?.let { v -> StorageCard(s, t, v) }
                 s.vols.drop(1).forEach { v ->
                     Spacer(Modifier.height(8.dp))
-                    Group { NavRow(Icons.Rounded.SdCard, v.name, "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}", last = true, onLong = { s.newTab(v.path) }) { s.go(t, v.path) } }
+                    Group { NavRow(if (v.short == "USB") Icons.Rounded.Usb else Icons.Rounded.SdCard, v.name, if (v.total > 0) "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}" else v.path, last = true, onLong = { s.newTab(v.path) }) { s.go(t, v.path) } }
                 }
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToolCard(Icons.Rounded.CleaningServices, "Pembersih", "Bebaskan ruang", p.ok, Modifier.weight(1f)) { s.cleanerOpen = true }

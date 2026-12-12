@@ -93,7 +93,8 @@ private fun Fs.labelOf(p: String) = when (p) {
     home -> "Internal"
     trash -> "Sampah"
     // Akar kartu SD bernama UUID volume (mis. 0000-0000), tidak bermakna bagi pengguna.
-    else -> if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
+    else -> knownVols.firstOrNull { it.path == p }?.name
+        ?: if (Regex("^/storage/[^/]+$").matches(p) && p != "/storage/emulated") "Kartu SD" else p.substringAfterLast('/')
 }
 
 private const val TRASH_DAYS = 30
@@ -236,7 +237,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     fun onResume() {
         val had = hasAccess
         hasAccess = hasAllFiles()
-        if (!had && hasAccess) loadHome()
+        if (!had && hasAccess) loadHome() else loadVols()
         tabs.forEach { t -> t.path?.let { load(t, it, quiet = true) } }
         if (upd == Upd.Perm && Updater.canInstall(act)) install()
         reconnectAdb()
@@ -425,6 +426,9 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
             t.refreshing = false
         }
     }
+
+    /** Dipanggil juga saat flashdisk/HDD/kartu SD dicolok atau dicabut. */
+    fun loadVols() { scope.launch { vols = withContext(Dispatchers.IO) { Fs.volumes(act) } } }
 
     fun loadHome() {
         scope.launch {
