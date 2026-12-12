@@ -33,13 +33,9 @@ fun Modifier.swipeDown(onDismiss: () -> Unit): Modifier {
     val state = rememberDraggableState { delta ->
         scope.launch { y.snapTo(y.value + if (y.value + delta < 0f) delta * 0.2f else delta) }
     }
+    // draggable harus di luar graphicsLayer: kalau di dalamnya, posisi jari diukur di ruang yang ikut bergeser
+    // sehingga selisih geser selalu nol dan popup tidak bisa ditarik.
     return this
-        .graphicsLayer {
-            val t = (y.value / screen).coerceIn(0f, 1f)
-            translationY = y.value
-            scaleX = 1f - t * 0.06f
-            scaleY = scaleX
-        }
         .draggable(
             state, Orientation.Vertical,
             onDragStopped = { v ->
@@ -54,4 +50,10 @@ fun Modifier.swipeDown(onDismiss: () -> Unit): Modifier {
                 }
             },
         )
+        .graphicsLayer {
+            val t = (y.value / screen).coerceIn(0f, 1f)
+            translationY = y.value
+            scaleX = 1f - t * 0.06f
+            scaleY = scaleX
+        }
 }
