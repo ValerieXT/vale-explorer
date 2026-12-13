@@ -353,7 +353,7 @@ object I18n {
         "Cari aplikasi" to "Search apps", "Pengguna" to "User", "Kirim" to "Send", "Kirim aplikasi" to "Send apps", "Menyiapkan APK" to "Preparing APK",
         "Menyimpan APK" to "Saving APK", "Tersimpan di Download/Vale Explorer/APK" to "Saved to Download/Vale Explorer/APK", "Aplikasi terpasang" to "App installed",
         "Izinkan pemasangan dari Vale Explorer dulu" to "Allow installs from Vale Explorer first", "File ini bukan paket aplikasi" to "This file is not an app package",
-        "Gagal memasang aplikasi" to "Failed to install the app", "Memuat…" to "Loading…", "Jendela kecil" to "Picture-in-picture", "Pemutar media" to "Media player", "ditemukan" to "found", "Selesai memindai" to "Scan complete", "Ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×" to "Double-tap: ±5 s · hold right side: 2×", "Ikon" to "Icons", "Lain-lain" to "Other", "Bahasa Indonesia" to "Indonesian", "Indonesia" to "Indonesian",
+        "Gagal memasang aplikasi" to "Failed to install the app", "Memuat…" to "Loading…", "Jendela kecil" to "Picture-in-picture", "Pemutar media" to "Media player", "ditemukan" to "found", "Selesai memindai" to "Scan complete", "Ketuk dua kali: ±5 dtk · tahan sisi kanan: 2×" to "Double-tap: ±5 s · hold right side: 2×", "Ikon" to "Icons", "Lain-lain" to "Other", "Aplikasi & sistem" to "Apps & system", "Bahasa Indonesia" to "Indonesian", "Indonesia" to "Indonesian",
     )
 
     // Teks dengan angka atau nama: diganti per frasa, urutan penting (yang panjang dulu).

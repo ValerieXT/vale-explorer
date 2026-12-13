@@ -330,7 +330,7 @@ private fun StorageCard(s: AppState, t: Tab, v: Vol) {
     val other = (used - m.sum()).coerceAtLeast(0)
     val segs = listOf(
         Triple("Foto", m[0], p.photo), Triple("Video", m[1], p.video),
-        Triple("Audio", m[2], p.audio), Triple("Lain-lain", other, p.ink3),
+        Triple("Audio", m[2], p.audio), Triple("Aplikasi & sistem", other, p.ink3),
     )
     val grow = remember(v.path) { Animatable(0f) }
     LaunchedEffect(v.path) { grow.animateTo(1f, tween(700, easing = easeOut)) }
