@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,6 +32,8 @@ class MainActivity : ComponentActivity() {
             addDataScheme("file")
         }
         ContextCompat.registerReceiver(this, mountRx, mounts, ContextCompat.RECEIVER_EXPORTED)
+        // Android 11+: siaran media tidak selalu sampai untuk USB OTG; callback StorageManager selalu terpanggil.
+        if (Build.VERSION.SDK_INT >= 30) getSystemService(StorageManager::class.java).registerStorageVolumeCallback(mainExecutor, volCb)
         setContent {
             val dark = when (state.theme) {
                 Theme.LIGHT -> false
@@ -55,8 +60,16 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(c: Context, i: Intent) { state.loadVols() }
     }
 
+    private val volCb by lazy {
+        @androidx.annotation.RequiresApi(30)
+        object : StorageManager.StorageVolumeCallback() {
+            override fun onStateChanged(volume: StorageVolume) { state.loadVols() }
+        }
+    }
+
     override fun onDestroy() {
         unregisterReceiver(mountRx)
+        if (Build.VERSION.SDK_INT >= 30) getSystemService(StorageManager::class.java).unregisterStorageVolumeCallback(volCb)
         super.onDestroy()
     }
 

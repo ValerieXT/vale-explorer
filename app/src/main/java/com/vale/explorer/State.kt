@@ -428,7 +428,16 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     }
 
     /** Dipanggil juga saat flashdisk/HDD/kartu SD dicolok atau dicabut. */
-    fun loadVols() { scope.launch { vols = withContext(Dispatchers.IO) { Fs.volumes(act) } } }
+    fun loadVols() {
+        scope.launch {
+            // Volume yang baru terpasang kadang belum bisa dibaca ukurannya; coba lagi sebentar kemudian.
+            repeat(4) { i ->
+                vols = withContext(Dispatchers.IO) { Fs.volumes(act) }
+                if (vols.all { it.total > 0 }) return@launch
+                delay(800L * (i + 1))
+            }
+        }
+    }
 
     fun loadHome() {
         scope.launch {

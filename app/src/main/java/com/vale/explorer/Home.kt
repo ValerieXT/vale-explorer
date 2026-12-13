@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,10 +80,15 @@ fun Home(s: AppState, t: Tab) {
                     Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3)
                 }
                 s.vols.firstOrNull()?.let { v -> StorageCard(s, t, v) }
-                s.vols.drop(1).forEach { v ->
-                    Spacer(Modifier.height(8.dp))
-                    Group { NavRow(if (v.short == "USB") Icons.Rounded.Usb else Icons.Rounded.SdCard, v.name, if (v.total > 0) "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}" else v.path, last = true, onLong = { s.newTab(v.path) }) { s.go(t, v.path) } }
-                }
+            }
+        }
+        // Kartu SD/flashdisk/HDD sebagai item sendiri: muncul dan hilang dengan animasi saat dicolok atau dicabut,
+        // dan kartu di bawahnya ikut bergeser halus.
+        items(s.vols.drop(1), key = { "vol:" + it.path }) { v ->
+            VolCard(v, Modifier.animateItem().padding(top = 8.dp), onLong = { s.newTab(v.path) }) { s.go(t, v.path) }
+        }
+        item(key = "tools") {
+            Column(Modifier.animateItem()) {
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToolCard(Icons.Rounded.CleaningServices, "Pembersih", "Bebaskan ruang", p.ok, Modifier.weight(1f)) { s.cleanerOpen = true }
                     ToolCard(Icons.Rounded.DonutLarge, "Analisis", "Isi penyimpanan", p.accent, Modifier.weight(1f)) { s.analysisOpen = true }
@@ -196,6 +203,25 @@ private fun ToolCard(icon: ImageVector, title: String, sub: String, tint: Color,
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.ink)
             Text(sub, fontSize = 12.sp, color = p.ink3)
         }
+    }
+}
+
+/** Penyimpanan tambahan: tinggi dan gaya sama dengan kartu alat di bawahnya. */
+@Composable
+private fun VolCard(v: Vol, modifier: Modifier, onLong: () -> Unit, onClick: () -> Unit) {
+    val p = pal
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surface).press(onLong = onLong, onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(p.accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(if (v.short == "USB") Icons.Rounded.Usb else Icons.Rounded.SdCard, null, tint = p.accent, modifier = Modifier.size(21.dp))
+        }
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            RawText(v.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (v.total > 0) "${Fs.size(v.free)} bebas dari ${Fs.size(v.total)}" else v.path, fontSize = 12.sp, color = p.ink3, maxLines = 1)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3, modifier = Modifier.size(20.dp))
     }
 }
 
