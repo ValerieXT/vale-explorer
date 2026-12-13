@@ -338,6 +338,22 @@ private fun CleanResults(s: AppState, groups: List<JunkGroup>, onClean: (List<Ju
                     }
                 }
             }
+            item(key = "dupimg") {
+                Row(
+                    Modifier.padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(p.surface).fillMaxWidth()
+                        .rowPress { s.dupImagesOpen = true }.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(p.accent.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.PhotoLibrary, null, tint = p.accent, modifier = Modifier.size(20.dp))
+                    }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("Gambar duplikat", fontSize = 15.sp, color = p.ink)
+                        Text("Cari gambar yang sama walau nama atau formatnya beda", fontSize = 12.sp, color = p.ink3, lineHeight = 16.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3)
+                }
+            }
         }
         Box(Modifier.fillMaxWidth().background(p.bg).padding(16.dp)) {
             val any = groups.any { it.on && it.items.isNotEmpty() }

@@ -122,6 +122,11 @@ fun ExplorerApp(s: AppState) {
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
         ) { AnalysisScreen(s) }
         AnimatedVisibility(
+            s.dupImagesOpen,
+            enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),
+        ) { DupImagesScreen(s) }
+        AnimatedVisibility(
             s.appsOpen,
             enter = slideInHorizontally(navSpring) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(navSpring) { it } + fadeOut(tween(160)),

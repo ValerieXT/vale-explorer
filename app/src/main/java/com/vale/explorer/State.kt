@@ -473,6 +473,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     var settingsOpen by mutableStateOf(false)
     var cleanerOpen by mutableStateOf(false)
     var analysisOpen by mutableStateOf(false)
+    var dupImagesOpen by mutableStateOf(false)
 
     fun arrange(items: List<FItem>, path: String?): List<FItem> {
         val (sortBy, sortAsc) = sortOf(path)
