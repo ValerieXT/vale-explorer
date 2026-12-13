@@ -111,6 +111,18 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     // Urutan disimpan per lokasi: mengubahnya di satu folder tidak memengaruhi subfolder atau folder lain.
     private val sortPrefs = act.getSharedPreferences("sort", Context.MODE_PRIVATE)
     private val sorts = mutableStateMapOf<String, Pair<SortBy, Boolean>>()
+    private val viewPrefs = act.getSharedPreferences("view", Context.MODE_PRIVATE)
+    private val views = mutableStateMapOf<String, ViewMode>()
+    /** Tampilan per folder/halaman; yang belum diatur memakai tampilan bawaan dari Pengaturan. */
+    fun viewOf(path: String?): ViewMode {
+        val k = path ?: "~"
+        return views[k] ?: viewPrefs.getString(k, null)?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: viewMode
+    }
+    fun setView(path: String?, v: ViewMode) {
+        val k = path ?: "~"
+        views[k] = v
+        viewPrefs.edit().putString(k, v.name).apply()
+    }
     fun sortOf(path: String?): Pair<SortBy, Boolean> {
         val k = path ?: "~"
         return sorts[k] ?: sortPrefs.getString(k, null)?.split(':')?.let { v ->

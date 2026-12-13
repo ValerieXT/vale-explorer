@@ -88,7 +88,7 @@ fun FileList(
     showPath: Boolean = false,
     header: @Composable () -> Unit = {}, footer: (@Composable () -> Unit)? = null,
 ) {
-    val mode = s.viewMode
+    val mode = s.viewOf(t.path)
     Box(Modifier.fillMaxSize()) {
         if (mode.grid) {
             LazyVerticalGrid(
@@ -236,8 +236,13 @@ private fun FileTile(s: AppState, t: Tab, f: FItem, large: Boolean) {
             .padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // Tahan gambar kecilnya untuk pratinjau, sama seperti di tampilan daftar; tahan namanya untuk memilih.
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+                .press(onLong = {
+                    hap.performHapticFeedback(HapticFeedbackType.LongPress)
+                    s.preview = SelPreview(t, listOf(f))
+                }) { if (selMode) s.toggle(t, f) else s.open(t, f) }
                 .background(if (k == Kind.DIR) p.accent.copy(alpha = 0.13f) else p.surface2),
             contentAlignment = Alignment.Center,
         ) {

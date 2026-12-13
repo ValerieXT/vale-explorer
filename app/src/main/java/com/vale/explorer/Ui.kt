@@ -320,6 +320,7 @@ private fun Header(s: AppState, t: Tab) {
         }
         IconBtn(Icons.Rounded.Search, "Cari") { s.openSearch(t) }
         SortMenu(s)
+        if (t.path != null) ViewToggle(s, t)
         MoreMenu(s, t)
     }
 }
@@ -347,12 +348,23 @@ private fun SortMenu(s: AppState) {
                 }
             }
             HorizontalDivider(color = pal.line)
-            ViewMode.entries.forEach { v ->
-                MenuItem(v.label, if (s.viewMode == v) Icons.Rounded.Check else null) { s.chooseView(v); s.sortOpen = false }
-            }
-            HorizontalDivider(color = pal.line)
             MenuItem("Tampilkan tersembunyi", if (s.showHidden) Icons.Rounded.Check else null) { s.toggleHidden(); s.sortOpen = false }
         }
+    }
+}
+
+/** Ganti tampilan folder/halaman ini saja: Daftar → Ringkas → Kisi → Ikon besar, ikonnya menunjukkan tampilan saat ini. */
+@Composable
+private fun ViewToggle(s: AppState, t: Tab) {
+    val v = s.viewOf(t.path)
+    val icon = when (v) {
+        ViewMode.LIST -> Icons.Rounded.ViewList
+        ViewMode.COMPACT -> Icons.Rounded.ViewHeadline
+        ViewMode.GRID -> Icons.Rounded.GridView
+        ViewMode.LARGE -> Icons.Rounded.ViewModule
+    }
+    androidx.compose.animation.Crossfade(icon, label = "view") { ic ->
+        IconBtn(ic, v.label) { s.setView(t.path, ViewMode.entries[(v.ordinal + 1) % ViewMode.entries.size]) }
     }
 }
 
