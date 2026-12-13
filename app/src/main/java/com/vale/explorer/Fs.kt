@@ -49,6 +49,13 @@ object Fs {
         Priv.NONE -> false
     }
 
+    /**
+     * Apakah operasi tulis untuk path ini lewat shell. User shell ADB tidak boleh menulis ke kartu SD/USB
+     * (Permission denied), jadi di volume lepasan ADB memakai akses file biasa aplikasi.
+     */
+    private fun viaShell(vararg paths: String) = viaRoot && !(priv == Priv.ADB && paths.any { removable(it) })
+    private fun removable(p: String) = p.startsWith("/storage/") && !p.startsWith("/storage/emulated/") && !p.startsWith("/storage/self/")
+
     /** Folder sementara yang bisa ditulis shell aktif: user shell (ADB) tidak bisa menulis ke /data/data aplikasi. */
     private fun scratch(ctx: Context): File =
         (if (priv == Priv.ADB) ctx.externalCacheDir ?: ctx.cacheDir else ctx.cacheDir)
@@ -183,7 +190,7 @@ object Fs {
     }
 
     fun writeText(ctx: Context, path: String, text: String) {
-        if (viaRoot) {
+        if (viaShell(path)) {
             // cat > target mempertahankan pemilik dan izin file aslinya.
             val tmp = File(scratch(ctx), "edit.tmp").apply { writeText(text) }
             sh("cat ${q(tmp.path)} > ${q(path)}")
@@ -211,14 +218,14 @@ object Fs {
 
     fun mkdir(dir: String, name: String) {
         val t = File(dir, name)
-        if (viaRoot) return sh("mkdir -p ${q(t.path)}")
+        if (viaShell(t.path)) return sh("mkdir -p ${q(t.path)}")
         if (t.exists()) throw FsException("Nama sudah dipakai")
         if (!t.mkdirs()) throw FsException("Tidak bisa membuat folder di sini")
     }
 
     fun newFile(dir: String, name: String) {
         val t = File(dir, name)
-        if (viaRoot) return sh("touch ${q(t.path)}")
+        if (viaShell(t.path)) return sh("touch ${q(t.path)}")
         if (t.exists()) throw FsException("Nama sudah dipakai")
         if (!runCatching { t.createNewFile() }.getOrDefault(false)) throw FsException("Tidak bisa membuat file di sini")
     }
@@ -227,7 +234,7 @@ object Fs {
         val f = File(path)
         val t = File(f.parentFile, newName)
         if (t.exists()) throw FsException("Nama sudah dipakai")
-        if (viaRoot) return sh("mv -n ${q(f.path)} ${q(t.path)}")
+        if (viaShell(f.path)) return sh("mv -n ${q(f.path)} ${q(t.path)}")
         if (!f.renameTo(t)) throw FsException("Gagal mengganti nama")
     }
 
@@ -241,12 +248,12 @@ object Fs {
 
     /** Total byte untuk progres; 0 kalau tidak bisa dihitung (jalur shell), progres jadi per item. */
     fun totalBytes(paths: List<String>): Long =
-        if (viaRoot) 0 else paths.sumOf { p -> File(p).walkTopDown().onFail { _, _ -> }.filter { it.isFile }.sumOf { it.length() } }
+        if (viaShell(*paths.toTypedArray())) 0 else paths.sumOf { p -> File(p).walkTopDown().onFail { _, _ -> }.filter { it.isFile }.sumOf { it.length() } }
 
     fun delete(path: String, tk: Ticker? = null) {
         val f = File(path)
         tk?.file(f.name)
-        if (viaRoot) sh("rm -rf ${q(path)}")
+        if (viaShell(path)) sh("rm -rf ${q(path)}")
         else {
             // Hapus dari dalam ke luar supaya bisa dibatalkan di tengah folder besar.
             f.walkBottomUp().forEach { tk?.check(); it.delete() }
@@ -263,7 +270,7 @@ object Fs {
         tk?.file(s.name)
         if (move && s.parent == dstDir) return s.path.also { tk?.item() }
         val t = unique(File(dstDir, s.name))
-        if (viaRoot) { sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}"); tk?.item(); return t.path }
+        if (viaShell(s.path, t.path)) { sh("${if (move) "mv" else "cp -a"} ${q(s.path)} ${q(t.path)}"); tk?.item(); return t.path }
         if (move && s.renameTo(t)) {
             // Pindah di volume yang sama: instan, hitung byte-nya sebagai selesai.
             tk?.bytes(s.walkTopDown().filter { it.isFile }.sumOf { it.length() }.coerceAtLeast(0))
