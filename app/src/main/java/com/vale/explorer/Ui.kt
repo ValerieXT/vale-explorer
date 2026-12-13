@@ -261,6 +261,7 @@ private fun TabStrip(s: AppState) {
                 }
             }
         }
+        IconBtn(Icons.Rounded.Home, "Beranda") { s.go(s.tab, null) }
         IconBtn(Icons.Rounded.Add, "Tab baru") { s.newTab(null) }
     }
 }

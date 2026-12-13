@@ -397,21 +397,23 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
     }
 
     /** Tombol kembali di header: naik satu folder; dari akar penyimpanan kembali ke Beranda. */
-    fun goParent(t: Tab) {
-        val p = t.path ?: return
-        if (Catalog.isCat(p)) return go(t, Catalog.dir(p)?.let { Catalog.path(Catalog.cat(p)!!) }, forward = false)
-        val atRoot = p == "/" || vols.any { it.path == p }
-        go(t, if (atRoot) null else Fs.parent(p), forward = false)
+    fun goParent(t: Tab) { val p = t.path ?: return; go(t, upOf(p), forward = false) }
+
+    /** Satu tingkat di atas: folder kategori ke kategorinya, akar penyimpanan atau kategori ke Beranda. */
+    private fun upOf(p: String): String? {
+        if (Catalog.isCat(p)) return Catalog.dir(p)?.let { Catalog.path(Catalog.cat(p)!!) }
+        return if (p == "/" || vols.any { it.path == p }) null else Fs.parent(p)
     }
 
-    fun canBack(t: Tab) = t.selMode || t.query != null || t.history.isNotEmpty()
+    // Tanpa riwayat (tab baru atau tab yang dipulihkan) kembali tetap naik ke atas sampai Beranda, tidak langsung keluar.
+    fun canBack(t: Tab) = t.selMode || t.query != null || t.history.isNotEmpty() || t.path != null
 
     fun back(t: Tab) {
         when {
             t.selMode -> { t.selected.clear(); t.picking = false }
             t.query != null -> closeSearch(t)
-            t.history.isNotEmpty() -> {
-                val p = t.history.removeLast()
+            t.history.isNotEmpty() || t.path != null -> {
+                val p = if (t.history.isNotEmpty()) t.history.removeLast() else upOf(t.path!!)
                 t.forward = false
                 t.selected.clear()
                 t.path = p

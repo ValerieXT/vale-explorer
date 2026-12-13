@@ -356,8 +356,14 @@ private fun FolderGroups(s: AppState, t: Tab, c: Cat, items: List<FItem>, state:
         LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 32.dp)) {
             item(key = "header") { header() }
             items(groups, key = { it.first }) { (dir, files) ->
+                // Saat mode pilih, satu baris folder mewakili semua filenya: ketuk untuk memilih atau melepas semuanya.
+                val all = t.selMode && files.all { t.selected.containsKey(it.path) }
+                val some = t.selMode && !all && files.any { t.selected.containsKey(it.path) }
                 androidx.compose.foundation.layout.Row(
-                    Modifier.fillMaxWidth().rowPress(onLong = { s.newTab(Catalog.path(c, dir)) }) { s.go(t, Catalog.path(c, dir)) }
+                    Modifier.fillMaxWidth().rowPress(all, onLong = { s.newTab(Catalog.path(c, dir)) }) {
+                        if (!t.selMode) s.go(t, Catalog.path(c, dir))
+                        else if (all) files.forEach { t.selected.remove(it.path) } else files.forEach { t.selected[it.path] = it }
+                    }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -368,7 +374,10 @@ private fun FolderGroups(s: AppState, t: Tab, c: Cat, items: List<FItem>, state:
                         Text(dir.removePrefix(Fs.home).ifEmpty { "/" }, fontSize = 11.sp, color = p.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                     }
-                    Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3, modifier = Modifier.size(18.dp))
+                    if (t.selMode) {
+                        if (some) Text("${files.count { t.selected.containsKey(it.path) }}", fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(end = 6.dp))
+                        CheckDot(all)
+                    } else Icon(Icons.Rounded.ChevronRight, null, tint = p.ink3, modifier = Modifier.size(18.dp))
                 }
             }
         }
