@@ -323,7 +323,7 @@ private fun Header(s: AppState, t: Tab) {
         }
         IconBtn(Icons.Rounded.Search, "Cari") { s.openSearch(t) }
         SortMenu(s)
-        if (t.path != null) TextBtn("Pilih") { t.picking = true }
+        if (t.path != null) IconBtn(Icons.Rounded.CheckCircleOutline, "Pilih") { t.picking = true }
         if (t.path != null) ViewToggle(s, t)
         MoreMenu(s, t)
     }
