@@ -428,8 +428,10 @@ object Fs {
         return found.entries.sortedBy { if (it.key == home) 0 else 1 }.map { (p, info) ->
             val (desc, isUsb) = info
             val st = runCatching { StatFs(p) }.getOrNull()
-            val total = st?.totalBytes ?: 0L
-            val free = st?.availableBytes ?: 0L
+            // Internal: kapasitas penuh perangkat (termasuk sistem) seperti Pengaturan Samsung.
+            val ss = if (p == home) runCatching { ctx.getSystemService(android.app.usage.StorageStatsManager::class.java) }.getOrNull() else null
+            val total = ss?.let { runCatching { it.getTotalBytes(android.os.storage.StorageManager.UUID_DEFAULT) }.getOrNull() } ?: st?.totalBytes ?: 0L
+            val free = ss?.let { runCatching { it.getFreeBytes(android.os.storage.StorageManager.UUID_DEFAULT) }.getOrNull() } ?: st?.availableBytes ?: 0L
             when {
                 p == home -> Vol("Penyimpanan internal", "Internal", p, total, free)
                 isUsb -> { usb++; Vol(desc?.takeIf { it.isNotBlank() } ?: "USB ${usb}", "USB", p, total, free) }
@@ -478,11 +480,12 @@ object Fs {
     fun isTextLike(f: FItem) = f.kind == Kind.TEXT || f.kind == Kind.CODE || (f.ext.isEmpty() && f.size < 256 * 1024)
 
     fun size(b: Long): String {
-        if (b < 1024) return "$b B"
+        // Satuan desimal (1 GB = 1000³ byte), sama dengan Pengaturan dan My Files Samsung.
+        if (b < 1000) return "$b B"
         val u = arrayOf("KB", "MB", "GB", "TB")
-        var v = b / 1024.0
+        var v = b / 1000.0
         var i = 0
-        while (v >= 1024 && i < u.lastIndex) { v /= 1024; i++ }
+        while (v >= 1000 && i < u.lastIndex) { v /= 1000; i++ }
         return String.format(I18n.locale, if (v >= 100) "%.0f %s" else "%.1f %s", v, u[i])
     }
 
