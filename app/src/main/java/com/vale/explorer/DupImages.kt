@@ -162,7 +162,7 @@ fun DupImagesScreen(s: AppState) {
             CleanOrb(p.accent, scanning = total == 0, progress = { shown }) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("${(shown * 100).toInt()}%", fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = p.ink, style = TextStyle(fontFeatureSettings = "tnum"))
-                    if (total > 0) Text("$done / $total", fontSize = 12.sp, color = p.ink3, style = TextStyle(fontFeatureSettings = "tnum"))
+                    if (total > 0) Text("$done / $total", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.ink.copy(alpha = 0.85f), style = TextStyle(fontFeatureSettings = "tnum"))
                 }
             }
             Text("Membandingkan gambar", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.ink, modifier = Modifier.padding(top = 20.dp))
