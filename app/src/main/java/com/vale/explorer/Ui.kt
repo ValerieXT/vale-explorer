@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -300,10 +301,12 @@ private fun TabPage(s: AppState, t: Tab) {
 private fun Header(s: AppState, t: Tab) {
     val p = pal
     val sel = t.selected.size
+    // Keluar dari mode pilih begitu pilihan habis (batal, salin, hapus, dan sebagainya).
+    LaunchedEffect(t) { var prev = 0; snapshotFlow { t.selected.size }.collect { if (it == 0 && prev > 0) t.picking = false; prev = it } }
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (sel > 0) {
-            IconBtn(Icons.Rounded.Close, "Batal pilih") { t.selected.clear() }
-            Text("$sel dipilih", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.weight(1f).padding(start = 4.dp))
+        if (t.selMode) {
+            IconBtn(Icons.Rounded.Close, "Batal pilih") { t.selected.clear(); t.picking = false }
+            Text(if (sel > 0) "$sel dipilih" else "Pilih item", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = p.ink, modifier = Modifier.weight(1f).padding(start = 4.dp))
             TextBtn("Pilih semua") { s.selectAll(t) }
             return@Row
         }
@@ -320,6 +323,7 @@ private fun Header(s: AppState, t: Tab) {
         }
         IconBtn(Icons.Rounded.Search, "Cari") { s.openSearch(t) }
         SortMenu(s)
+        if (t.path != null) TextBtn("Pilih") { t.picking = true }
         if (t.path != null) ViewToggle(s, t)
         MoreMenu(s, t)
     }
@@ -486,7 +490,7 @@ private fun Crumbs(s: AppState, t: Tab, path: String) {
 fun FileRow(s: AppState, t: Tab, f: FItem, showPath: Boolean = false, compact: Boolean = false) {
     val p = pal
     val hap = LocalHapticFeedback.current
-    val selMode = t.selected.isNotEmpty()
+    val selMode = t.selMode
     val on = t.selected.containsKey(f.path)
     Column {
         Row(

@@ -148,7 +148,7 @@ private fun Modifier.dragSelect(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val anchor = hitNow(down.position) ?: return@awaitEachGesture
-                val wasSel = t.selected.isNotEmpty()
+                val wasSel = t.selMode
                 val longAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
                 var held = false
                 var pos = down.position
@@ -222,7 +222,7 @@ private fun LazyListScope.rows(s: AppState, t: Tab, items: List<FItem>, compact:
 private fun FileTile(s: AppState, t: Tab, f: FItem, large: Boolean) {
     val p = pal
     val hap = LocalHapticFeedback.current
-    val selMode = t.selected.isNotEmpty()
+    val selMode = t.selMode
     val on = t.selected.containsKey(f.path)
     val k = f.kind
     val thumb by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {

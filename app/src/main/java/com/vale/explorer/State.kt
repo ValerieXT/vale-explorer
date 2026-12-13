@@ -69,6 +69,9 @@ class Tab(start: String?) {
     val listings = mutableStateMapOf<String, Listing>()
     var refreshing by mutableStateOf(false)
     val selected = mutableStateMapOf<String, FItem>()
+    /** Mode pilih dibuka dari tombol Pilih, aktif walau belum ada yang dipilih. */
+    var picking by mutableStateOf(false)
+    val selMode get() = picking || selected.isNotEmpty()
     var query by mutableStateOf<String?>(null)
     var results by mutableStateOf<List<FItem>?>(null)
     var searching by mutableStateOf(false)
@@ -388,7 +391,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         t.history.addLast(t.path)
         t.forward = forward
         if (forward) t.resetScroll(p)
-        t.selected.clear(); t.query = null; t.results = null
+        t.selected.clear(); t.picking = false; t.query = null; t.results = null
         t.path = p
         if (p != null) load(t, p) else loadHome()
     }
@@ -401,11 +404,11 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         go(t, if (atRoot) null else Fs.parent(p), forward = false)
     }
 
-    fun canBack(t: Tab) = t.selected.isNotEmpty() || t.query != null || t.history.isNotEmpty()
+    fun canBack(t: Tab) = t.selMode || t.query != null || t.history.isNotEmpty()
 
     fun back(t: Tab) {
         when {
-            t.selected.isNotEmpty() -> t.selected.clear()
+            t.selMode -> { t.selected.clear(); t.picking = false }
             t.query != null -> closeSearch(t)
             t.history.isNotEmpty() -> {
                 val p = t.history.removeLast()
