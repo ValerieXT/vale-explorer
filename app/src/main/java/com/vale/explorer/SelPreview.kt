@@ -67,6 +67,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
@@ -142,14 +144,14 @@ private fun PreviewPage(s: AppState, t: Tab, f: FItem, current: Boolean) {
             val fit = maxHeight * (info.aspect ?: 1f)
             val mediaW = minOf(room, fit).coerceAtLeast(maxWidth * 0.35f)
             Row(Modifier.fillMaxSize().padding(bottom = 14.dp)) {
-                Media(f, current, Modifier.width(mediaW).fillMaxHeight())
+                Media(f, current && s.openMedia == null, Modifier.width(mediaW).fillMaxHeight())
                 Column(Modifier.weight(1f).padding(start = gap).verticalScroll(rememberScrollState())) {
                     Details(s, t, f, info)
                 }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                Media(f, current, Modifier.fillMaxWidth().weight(1f))
+                Media(f, current && s.openMedia == null, Modifier.fillMaxWidth().weight(1f))
                 Details(s, t, f, info, Modifier.padding(top = 10.dp, bottom = 14.dp))
             }
         }
@@ -162,12 +164,12 @@ private val INFO_MIN = 200.dp
 private fun Media(f: FItem, current: Boolean, modifier: Modifier) {
     val p = pal
     Box(
-        modifier.clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO) Color.Black else p.surface2),
+        modifier.clip(RoundedCornerShape(16.dp)).background(if (f.kind == Kind.VIDEO || f.kind == Kind.AUDIO) Color.Black else p.surface2),
         contentAlignment = Alignment.Center,
     ) {
         when (f.kind) {
             Kind.IMAGE -> PreviewImage(f)
-            Kind.VIDEO -> PreviewVideo(f, current)
+            Kind.VIDEO, Kind.AUDIO -> PreviewVideo(f, current)
             else -> Icon(kindIcon(f.kind), null, tint = if (f.isDir) p.accent else p.ink2, modifier = Modifier.size(64.dp))
         }
     }
@@ -214,19 +216,17 @@ private fun PreviewImage(f: FItem) {
     if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) else Spinner()
 }
 
-/** Gambar sampul dulu; pemutar baru dibuat saat diketuk dan dilepas lagi kalau pindah halaman. */
+/** Halaman yang sedang tampil langsung diputar; halaman lain cukup gambar sampul supaya pemutarnya dilepas. */
 @Composable
 private fun PreviewVideo(f: FItem, current: Boolean) {
-    var play by remember(f.path) { mutableStateOf(false) }
-    LaunchedEffect(current) { if (!current) play = false }
-    if (play) {
+    if (current) {
         VideoBox(f)
         return
     }
     val thumb by produceState<ImageBitmap?>(Thumbs.peek(f.path)?.asImageBitmap(), f.path) {
         if (value == null) value = withContext(Dispatchers.IO) { Thumbs.load(f) }?.asImageBitmap()
     }
-    Box(Modifier.fillMaxSize().press { play = true }, contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
         Box(Modifier.size(64.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.PlayArrow, "Putar", tint = Color.White, modifier = Modifier.size(36.dp))
@@ -248,11 +248,15 @@ private fun VideoBox(f: FItem) {
         player.play()
     }
     DisposableEffect(player) { onDispose { player.release() } }
+    // Pratinjau tidak diputar di latar belakang; PiP hanya untuk pemutar penuh.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player.pause() }
     AndroidView(
         factory = {
             (LayoutInflater.from(it).inflate(R.layout.player_view, null) as PlayerView).apply {
                 this.player = player
                 useController = true
+                controllerAutoShow = false
+                controllerShowTimeoutMs = 1500
                 setShowNextButton(false)
                 setShowPreviousButton(false)
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
