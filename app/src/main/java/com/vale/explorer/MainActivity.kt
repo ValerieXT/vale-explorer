@@ -78,5 +78,10 @@ class MainActivity : ComponentActivity() {
         state.onResume()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        state.onPerms(requestCode)
+    }
+
     companion object { const val EXTRA_PATH = "path" }
 }

@@ -102,6 +102,7 @@ private fun Fs.labelOf(p: String) = when (p) {
 
 private const val TRASH_DAYS = 30
 private const val REQ_SETTINGS = 4120
+private const val REQ_FIRST = 4121
 
 class AppState(private val act: ComponentActivity, private val scope: CoroutineScope, startPath: String?) {
     private val prefs = act.getSharedPreferences("vale", Context.MODE_PRIVATE)
@@ -198,6 +199,7 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
         // Pemasangan selesai (dari notifikasi): aktifkan Mode ADB dan tutup layar pemasangan.
         scope.launch { LocalAdb.state.collect { if (it == LocalAdb.St.Connected && LocalAdb.connected && pairing) { pairing = false; enableAdb() } } }
         reconnectAdb()
+        askAllOnce()
         loadHome()
         startPath?.let { load(tab, it) }
         if (autoUpd) checkUpdate(silent = true)
@@ -234,6 +236,24 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
                 break
             }
         }
+    }
+
+    /** Sekali saat pertama dibuka: semua izin runtime dalam satu rangkaian dialog, lalu akses semua file. */
+    private fun askAllOnce() {
+        if (prefs.getBoolean("permsAsked", false)) return
+        prefs.edit().putBoolean("permsAsked", true).apply()
+        val want = buildList {
+            if (Build.VERSION.SDK_INT >= 33) { add(Manifest.permission.POST_NOTIFICATIONS); add(Manifest.permission.NEARBY_WIFI_DEVICES) }
+            else add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= 31) { add(Manifest.permission.BLUETOOTH_SCAN); add(Manifest.permission.BLUETOOTH_ADVERTISE); add(Manifest.permission.BLUETOOTH_CONNECT) }
+            if (Build.VERSION.SDK_INT < 30) { add(Manifest.permission.READ_EXTERNAL_STORAGE); add(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
+        }.filter { ContextCompat.checkSelfPermission(act, it) != PackageManager.PERMISSION_GRANTED }
+        if (want.isEmpty()) onPerms(REQ_FIRST) else ActivityCompat.requestPermissions(act, want.toTypedArray(), REQ_FIRST)
+    }
+
+    /** Setelah dialog izin runtime pertama: lanjut ke halaman akses semua file bila belum diberi. */
+    fun onPerms(code: Int) {
+        if (code == REQ_FIRST && Build.VERSION.SDK_INT >= 30 && !hasAllFiles()) requestAccess()
     }
 
     fun requestAccess() {

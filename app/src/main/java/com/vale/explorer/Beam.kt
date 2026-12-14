@@ -359,9 +359,11 @@ object Beam {
         while (true) {
             delay(250)
             val act = xfers.values.toList()
+            var moved = false
             if (act.isEmpty()) { live.value = null; speed = 0.0; last = 0 }
             else {
                 val now = System.currentTimeMillis(); val d = act.sumOf { it.done.get() }
+                if (d > last) moved = true
                 val inst = (d - last).coerceAtLeast(0) * 1000.0 / (now - t).coerceAtLeast(1)
                 speed = if (speed == 0.0) inst else speed * 0.7 + inst * 0.3
                 last = d; t = now
@@ -370,7 +372,8 @@ object Beam {
             }
             if (++tick % 12 == 0) {
                 val alive = if (isOwner) groupInfo()?.clientList?.isNotEmpty() == true else connInfo()?.groupFormed == true
-                miss = if (alive) 0 else miss + 1
+                // Data yang masih mengalir berarti sambungan hidup walau info grup sesaat kosong.
+                miss = if (alive || moved) 0 else miss + 1
                 if (miss >= 2) { (state.value as? BeamSt.Linked)?.let { l -> state.value = l.copy(alive = false) }; abortAll("Sambungan terputus"); return }
             }
         }
@@ -684,7 +687,8 @@ object Beam {
 
     /** Sumber baca yang bisa diloncat ke offset: file biasa atau dokumen dari pemilih file. */
     private fun source(ctx: Context, src: String): java.io.FileInputStream =
-        if (src.startsWith("content://")) java.io.FileInputStream(ctx.contentResolver.openFileDescriptor(Uri.parse(src), "r")!!.fileDescriptor)
+        // AutoCloseInputStream memegang ParcelFileDescriptor; tanpa itu GC bisa menutup fd di tengah kiriman.
+        if (src.startsWith("content://")) android.os.ParcelFileDescriptor.AutoCloseInputStream(ctx.contentResolver.openFileDescriptor(Uri.parse(src), "r")!!)
         else java.io.FileInputStream(src)
 
     private fun fail(e: Throwable) {
