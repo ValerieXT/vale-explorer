@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -125,15 +126,18 @@ fun BeamScreen(s: AppState, req: BeamReq) {
         if (ready) { if (req.send) Beam.startScanning(ctx) else Beam.startReceiving(ctx) }
         onDispose { Beam.stop() }
     }
+    val st by Beam.state.collectAsState()
     SubScreen(if (req.send) "Kirim File" else "Terima File", { s.beam = null }) {
-        when {
+        Box(Modifier.weight(1f).fillMaxWidth()) { when {
             !granted -> Gate(Icons.Rounded.Wifi, "Izinkan akses perangkat sekitar", "Dibutuhkan untuk menemukan HP lain dan menyambung lewat Wi-Fi Direct. Tidak memakai internet.", "Izinkan") { ask.launch(beamPerms + blePerms) }
             !wifi -> Gate(Icons.Rounded.Wifi, "Nyalakan Wi-Fi", "Wi-Fi hanya perlu menyala, tidak harus tersambung ke jaringan mana pun.", "Nyalakan Wi-Fi") {
                 runCatching { ctx.startActivity(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS)) }
             }
             req.send -> SendBody(s, req)
             else -> ReceiveBody(s)
-        }
+        } }
+        // Tetap ada saat Wi-Fi mati atau izin ditolak, karena jalur ini tidak memakai Wi-Fi Direct.
+        if (req.send && st !is BeamSt.Linked && st !is BeamSt.Connecting) ShareRow { s.shareOut(req.files) }
     }
 }
 
@@ -216,6 +220,25 @@ private fun BtHint() {
     if (on && status.isNotEmpty()) Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Bluetooth, null, tint = p.ink3, modifier = Modifier.size(14.dp))
         Text(status, fontSize = 12.sp, color = p.ink3, modifier = Modifier.padding(start = 4.dp), style = TextStyle(fontFeatureSettings = "tnum"))
+    }
+}
+
+/** Jalan lain tanpa Vale Explorer di HP penerima: lembar Bagikan Android. */
+@Composable
+private fun ShareRow(onClick: () -> Unit) {
+    val p = pal
+    Row(
+        Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surface)
+            .rowPress { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(p.accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Share, null, tint = p.accent, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text("Bagikan", fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.Medium)
+            Text("WhatsApp dan lainnya, penerima tidak perlu Vale Explorer", fontSize = 12.sp, color = p.ink3, lineHeight = 16.sp)
+        }
     }
 }
 

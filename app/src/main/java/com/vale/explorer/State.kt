@@ -617,16 +617,27 @@ class AppState(private val act: ComponentActivity, private val scope: CoroutineS
 
     fun share(items: List<FItem>) = scope.launch {
         try {
-            val uris = withContext(Dispatchers.IO) {
-                items.filterNot { it.isDir }.map { FileProvider.getUriForFile(act, "${act.packageName}.files", Fs.readable(act, it)) }
-            }
-            if (uris.isEmpty()) return@launch toast("Folder tidak bisa dibagikan. Kompres ke ZIP dulu")
-            val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
-            else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-            i.type = "*/*"
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            act.startActivity(Intent.createChooser(i, "Bagikan"))
+            val files = withContext(Dispatchers.IO) { items.filterNot { it.isDir }.map { Fs.readable(act, it) } }
+            if (files.isEmpty()) return@launch toast("Folder tidak bisa dibagikan. Kompres ke ZIP dulu")
+            shareSheet(files)
         } catch (e: Exception) { toast(e.message ?: "Gagal membagikan") }
+    }
+
+    /** Dari Kirim File: lewat WhatsApp, Telegram, email, dll., tanpa Vale Explorer di HP penerima. */
+    fun shareOut(files: List<Outgoing>) {
+        try { shareSheet(files.map { File(it.src) }) } catch (e: Exception) { toast("Gagal membagikan") }
+    }
+
+    private fun shareSheet(files: List<File>) {
+        val uris = files.map { FileProvider.getUriForFile(act, "${act.packageName}.files", it) }
+        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+        // Jenis yang tepat membuat WhatsApp mengirim foto/video sebagai media, bukan dokumen.
+        val types = files.map { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension.lowercase()) ?: "*/*" }.distinct()
+        val groups = types.map { it.substringBefore('/') }.distinct()
+        i.type = types.singleOrNull() ?: groups.singleOrNull()?.let { "$it/*" } ?: "*/*"
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        act.startActivity(Intent.createChooser(i, tr("Bagikan")))
     }
 
     // ---------- aplikasi terpasang ----------
